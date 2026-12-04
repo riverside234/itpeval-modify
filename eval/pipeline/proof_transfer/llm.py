@@ -7,7 +7,7 @@ from eval.pipeline.inference.config import (
     InferenceConfig as DraftModelConfig, resolve_config as resolve_model_config,
 )
 from eval.pipeline.inference.client import (
-    generate_text, response_content_only,
+    async_api_generator, generate_text, response_content_only,
 )
 
 
@@ -37,3 +37,9 @@ def call_draft_model(*, system_prompt: str, user_prompt: str,
     if cfg.backend == "api" or cfg.api_key_env:
         _ensure_loaded()
     return generate_text(system_prompt=system_prompt,user_prompt=user_prompt,config=cfg)
+
+
+def async_draft_model(config: DraftModelConfig):
+    """Load the same API profile and credentials for an async Sketch batch."""
+    _ensure_loaded()
+    return async_api_generator(config)

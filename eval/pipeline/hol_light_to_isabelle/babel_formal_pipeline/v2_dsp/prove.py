@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import replace
+from functools import partial
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import (
     LAB_REPO_ROOT, RESULTS_DIR, fingerprint, key, read_jsonl,
@@ -21,6 +22,34 @@ from .input_contract import (cli_mode, MODES, align_samples, envelope, load_inpu
 DEFAULT_OUTPUT = native_output_path(None, results_dir=RESULTS_DIR, filename="verified.jsonl", mode="draft")
 DEFAULT_PROVE_OUTPUT = native_output_path(None, results_dir=RESULTS_DIR, filename="prove.jsonl", mode="draft")
 _DEFAULT_PROVE = object()
+
+
+def verification_cache(output, mode, *, resume):
+    previous = read_jsonl(output) if repo_path(output).is_file() else []
+    validate_artifacts(previous, mode)
+    return {row.get("verify_fingerprint"): row for row in previous
+            if resume and row.get("verified") and row.get("checker_version") == CHECKER_VERSION}
+
+
+def check_sketch(record, *, config, backend, native_factory, results_dir, sketch_source,
+                 completed, backend_error=None):
+    identity = fingerprint({
+        **envelope(sketch_source), "record": record, "backend": backend,
+        "config": config.__dict__, "checker_version": CHECKER_VERSION,
+    })
+    if backend_error is None and identity in completed:
+        return completed[identity]
+    if backend_error is not None and not record.get("sketch_error"):
+        result = {**verification_input(record, sketch_source), **envelope(sketch_source), "verified": False,
+                  "prove_success": False, "verification_method": "isabelle2026_native_completion",
+                  "checker_version": CHECKER_VERSION, "step_results": [],
+                  "failure_category": "toolchain_error",
+                  "verify_error": f"{type(backend_error).__name__}: {backend_error}"}
+    else:
+        result = Checker(config, results_dir=results_dir, native_factory=native_factory).check(
+            record, backend_metadata=backend)
+    result["verify_fingerprint"] = identity
+    return result
 
 
 def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
@@ -48,14 +77,9 @@ def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
     if repo_path(input_path) == repo_path(output_path) or prove_output and repo_path(input_path) == repo_path(prove_output):
         raise ValueError("Sketch/Prove input and verification outputs must be distinct")
     output = repo_path(output_path)
-    all_previous = read_jsonl(output_path) if output.is_file() else []
-    validate_artifacts(all_previous, sketch_source)
+    completed = verification_cache(output, sketch_source, resume=resume)
     if prove_output and repo_path(prove_output).is_file():
         validate_artifacts(read_jsonl(prove_output), sketch_source)
-    previous = all_previous if resume else []
-    completed = {row.get("verify_fingerprint"): row for row in previous
-                 if row.get("pipeline") == "v2-dsp" and row.get("verified")
-                 and row.get("checker_version") == CHECKER_VERSION}
     plan = plan_parallel(config, workers=workers, threads_per_worker=threads_per_worker,
                          memory_per_worker_gb=memory_per_worker_gb,
                          dependency_jobs=dependency_jobs, dependency_threads=dependency_threads)
@@ -73,24 +97,9 @@ def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
         backend_error = None
     except Exception as exc:
         backend, backend_error = None, exc
-    def check_one(record):
-        identity = fingerprint({
-            **envelope(sketch_source), "record": record, "backend": backend,
-            "config": config.__dict__, "checker_version": CHECKER_VERSION,
-        })
-        result = completed.get(identity) if backend_error is None else None
-        if result is None:
-            if backend_error is not None and not record.get("sketch_error"):
-                result = {**verification_input(record, sketch_source), **envelope(sketch_source), "verified": False,
-                          "prove_success": False, "verification_method": "isabelle2026_native_completion",
-                          "checker_version": CHECKER_VERSION, "step_results": [],
-                          "failure_category": "toolchain_error",
-                          "verify_error": f"{type(backend_error).__name__}: {backend_error}"}
-            else:
-                result = Checker(config, results_dir=results_dir, native_factory=native_factory).check(
-                    record, backend_metadata=backend)
-            result["verify_fingerprint"] = identity
-        return result
+    check_one = partial(check_sketch, config=config, backend=backend, native_factory=native_factory,
+                        results_dir=results_dir, sketch_source=sketch_source, completed=completed,
+                        backend_error=backend_error)
 
     indexed = {}
     try:

@@ -37,6 +37,8 @@ eval/
         └── cycle2/     # NL → 4 ITPs → NL → 4 ITPs
 ```
 
+Run a random subset of HOL Light to Isabelle targets with the [sampled Mode B runner](sampled_evaluation/README.md).
+
 ## Setup
 
 ### API keys

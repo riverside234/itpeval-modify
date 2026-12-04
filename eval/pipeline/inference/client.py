@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import os
 import re
@@ -144,49 +145,91 @@ def token_budget(config: InferenceConfig, messages: list[dict]) -> dict:
     return metadata
 
 
+def _api_options(config):
+    env_name = config.api_key_env or "OPENAI_API_KEY"
+    key = os.environ.get(env_name)
+    if not key:
+        raise InferenceError("missing API key environment variable: " + env_name)
+    options = {"api_key": key}
+    if config.base_url is not None:
+        options["base_url"] = config.base_url
+    if config.timeout_s is not None:
+        options["timeout"] = config.timeout_s
+    return options
+
+
+def _api_request(config, system_prompt, user_prompt):
+    request = {
+        "model": config.model, "max_output_tokens": config.max_output_tokens,
+        "input": [
+            {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]},
+            {"role": "user", "content": [{"type": "input_text", "text": user_prompt}]},
+        ],
+        **config.sampling(),
+    }
+    if config.reasoning_effort is not None:
+        request["reasoning"] = {"effort": config.reasoning_effort}
+    return request
+
+
+def _api_error(exc):
+    metadata = {"backend": "api", "error_type": type(exc).__name__}
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        metadata["status_code"] = status_code
+    if getattr(exc, "code", None) in ("context_length_exceeded", "context_window_exceeded"):
+        metadata["failure_category"] = "prompt_context_overflow"
+        return InferenceError("API prompt exceeds the configured context limit", metadata=metadata)
+    return InferenceError("API request failed: " + type(exc).__name__, metadata=metadata)
+
+
+def _api_result(response, config):
+    status = _field(response, "status")
+    metadata = {"backend": "api", "response_id": _field(response, "id"),
+                "model": _field(response, "model", config.model), "finish_reason": status,
+                "usage": _usage(response)}
+    if status is not None and status != "completed":
+        raise InferenceError("API response was not completed", metadata=metadata)
+    try:
+        return GeneratedText(visible_text(response_content_only(response)), metadata)
+    except InferenceError as exc:
+        raise InferenceError(str(exc), metadata=metadata) from exc
+
+
+@asynccontextmanager
+async def async_api_generator(config: InferenceConfig):
+    """Share one async Responses client across a Sketch batch."""
+    import openai
+
+    options = _api_options(config)
+    try:
+        client = openai.AsyncOpenAI(**options)
+    except Exception as exc:
+        raise _api_error(exc) from None
+    async with client:
+        async def generate(*, system_prompt, user_prompt):
+            request = _api_request(config, system_prompt, user_prompt)
+            try:
+                response = await client.responses.create(**request)
+            except Exception as exc:
+                raise _api_error(exc) from None
+            return _api_result(response, config)
+
+        yield generate
+
+
 def generate_text(*, system_prompt: str, user_prompt: str, config: InferenceConfig) -> GeneratedText:
     if config.backend == "api":
         import openai
-        env_name = config.api_key_env or "OPENAI_API_KEY"
-        if not os.environ.get(env_name):
-            raise InferenceError("missing API key environment variable: "+env_name)
-        options = {"api_key":os.environ[env_name]}
-        if config.base_url is not None:
-            options["base_url"] = config.base_url
-        if config.timeout_s is not None:
-            options["timeout"] = config.timeout_s
-        request = {
-            "model":config.model,"max_output_tokens":config.max_output_tokens,
-            "input":[
-                {"role":"system","content":[{"type":"input_text","text":system_prompt}]},
-                {"role":"user","content":[{"type":"input_text","text":user_prompt}]},
-            ],
-        }
-        if config.reasoning_effort is not None:
-            request["reasoning"] = {"effort":config.reasoning_effort}
-        request.update(config.sampling())
+
+        options = _api_options(config)
+        request = _api_request(config, system_prompt, user_prompt)
         try:
             with openai.OpenAI(**options) as client:
                 response = client.responses.create(**request)
         except Exception as exc:
-            metadata = {"backend":"api","error_type":type(exc).__name__}
-            status_code = getattr(exc,"status_code",None)
-            if isinstance(status_code,int):
-                metadata["status_code"] = status_code
-            if getattr(exc,"code",None) in ("context_length_exceeded","context_window_exceeded"):
-                metadata["failure_category"] = "prompt_context_overflow"
-                raise InferenceError("API prompt exceeds the configured context limit",metadata=metadata) from None
-            raise InferenceError("API request failed: "+type(exc).__name__,metadata=metadata) from None
-        status = _field(response,"status")
-        metadata = {"backend":"api","response_id":_field(response,"id"),
-                    "model":_field(response,"model",config.model),"finish_reason":status,
-                    "usage":_usage(response)}
-        if status is not None and status != "completed":
-            raise InferenceError("API response was not completed",metadata=metadata)
-        try:
-            return GeneratedText(visible_text(response_content_only(response)),metadata)
-        except InferenceError as exc:
-            raise InferenceError(str(exc),metadata=metadata) from exc
+            raise _api_error(exc) from None
+        return _api_result(response, config)
 
     server_preflight(config)
     messages = [{"role":"system","content":system_prompt},{"role":"user","content":user_prompt}]

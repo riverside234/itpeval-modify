@@ -8,6 +8,7 @@ from pathlib import Path
 from ..common import (fingerprint, key, public_record, read_jsonl, repo_path,
                       require_source, select, sha256, summarize, write_jsonl)
 from ..inventory import inventory_hol_declarations
+from ..preflight_storage import replace_file
 from ..theory_context import validate_context, normalize_body
 from ..isabelle_syntax import tokens
 from ...context_helpers.prompts import BUNDLE_DIGEST, BUNDLE_FIELD, validate_bundle
@@ -213,18 +214,22 @@ def align_samples(records: list[dict], expected: list[dict] | None, samples: int
 def save_results(path, records: list[dict], *, mode: str, preserve_unselected=False,
                  expected=None, expected_samples=None) -> dict:
     validate_artifacts(records, mode)
-    previous = read_jsonl(path) if repo_path(path).is_file() else []
+    destination = repo_path(path)
+    previous = read_jsonl(destination) if destination.is_file() else []
     validate_artifacts(previous, mode)
     # Replace the whole selected target, not only the current sample indices:
     # otherwise decreasing K leaves old successes in the verified artifact.
     active = {key(row) for row in records}
     retained = [row for row in previous if key(row) not in active]
     stored = (retained if preserve_unselected else []) + records
-    write_jsonl(path, stored)
+    temporary = write_jsonl(destination.with_name(destination.name + ".tmp"), stored)
+    replace_file(temporary, destination)
     summary = summarize_results(records, mode=mode, expected=expected, expected_samples=expected_samples)
     summary["stored_samples"] = len(stored)
-    repo_path(path).with_suffix(".summary.json").write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    summary_path = destination.with_suffix(".summary.json")
+    temporary_summary = summary_path.with_name(summary_path.name + ".tmp")
+    temporary_summary.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    replace_file(temporary_summary, summary_path)
     return summary
 
 

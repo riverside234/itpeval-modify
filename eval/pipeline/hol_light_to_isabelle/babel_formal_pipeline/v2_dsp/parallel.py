@@ -87,8 +87,8 @@ def plan_parallel(config, *, workers=1, threads_per_worker=None, memory_per_work
                         round(memory / 1024**3, 2) if memory is not None else None, dep_jobs, dep_threads)
 
 
-def add_parallel_arguments(parser):
-    parser.add_argument("--workers", type=int, default=1, help="Native verification workers, 1..60; effective count is CPU/memory limited")
+def add_parallel_arguments(parser, *, worker_help="Native verification workers, 1..60; effective count is CPU/memory limited"):
+    parser.add_argument("--workers", type=int, default=1, help=worker_help)
     parser.add_argument("--threads-per-worker", type=int, help="Default 1 with parallel jobs; otherwise config.threads")
     parser.add_argument("--memory-per-worker-gb", type=float, default=4.0, help="Admission budget per native job, not a hard OS memory limit")
     parser.add_argument("--dependency-jobs", type=int, help="Concurrent dependency sessions (default up to 4; CPU/memory limited)")
@@ -98,6 +98,16 @@ def add_parallel_arguments(parser):
 def parallel_options(args):
     return {name: getattr(args, name, None) for name in (
         "workers", "threads_per_worker", "memory_per_worker_gb", "dependency_jobs", "dependency_threads")}
+
+
+def run_cancellable(function, item, cancel):
+    token = CANCEL_EVENT.set(cancel)
+    try:
+        if cancel.is_set():
+            raise InterruptedError("native batch cancelled")
+        return function(item)
+    finally:
+        CANCEL_EVENT.reset(token)
 
 
 def completed_jobs(function, items, *, workers, on_wait=None):
@@ -114,20 +124,12 @@ def completed_jobs(function, items, *, workers, on_wait=None):
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="isabelle")
     pending = {}
     iterator = iter(enumerate(items))
-    def invoke(item):
-        token = CANCEL_EVENT.set(cancel)
-        try:
-            if cancel.is_set():
-                raise InterruptedError("native batch cancelled")
-            return function(item)
-        finally:
-            CANCEL_EVENT.reset(token)
     def submit():
         try:
             index, item = next(iterator)
         except StopIteration:
             return False
-        pending[pool.submit(invoke, item)] = index
+        pending[pool.submit(run_cancellable, function, item, cancel)] = index
         return True
     try:
         for _ in range(workers):
