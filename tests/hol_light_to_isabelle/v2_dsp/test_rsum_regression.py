@@ -130,7 +130,19 @@ class RsumRegressionTests(unittest.TestCase):
         self.assertIn('discarded simp state',checked['failed_obligation']['heuristic_goal_diagnostic'])
         self.assertEqual('native_sledgehammer_subgoal',checked['failed_obligation']['goal_diagnostic_source'])
         self.assertIn('actual normalized pair-sum goal', checked['verify_error'])
+        self.assertEqual('hammer_timeout', checked['failed_obligation']['timeout_kind'])
         self.assertFalse(checked['verified'])
+
+    def test_completion_trigger_requires_timeout_in_the_final_obligation(self):
+        timed_out = dict(mode="reconstruction", source_state="7", success=False,
+                         timeout_scope="candidate", command="by (metis h)")
+        failed = dict(mode="reconstruction", source_state="7", success=False, command="by simp")
+        search = {"failure_category": "missing_reconstruction"}
+        detail = checker.failure_obligation([timed_out, failed])
+        self.assertEqual(["by (metis h)"], detail["timed_reconstructions"])
+        self.assertEqual("reconstruction_timeout", checker.timeout_trigger(search, detail))
+        detail = checker.failure_obligation([timed_out, {**failed, "source_state": "8"}])
+        self.assertIsNone(checker.timeout_trigger(search, detail))
 
     def test_general_timeout_probe_requires_hammer_from_the_original_state(self):
         case = timeout_hammer_case(self.config)

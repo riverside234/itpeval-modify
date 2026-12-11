@@ -233,11 +233,25 @@ def save_results(path, records: list[dict], *, mode: str, preserve_unselected=Fa
     return summary
 
 
+def proof_completion_summary(records: list[dict]) -> dict:
+    by_trigger = {}
+    for row in records:
+        report = row.get("proof_completion")
+        if report:
+            counts = by_trigger.setdefault(report["trigger"], {"attempted": 0, "verified": 0})
+            counts["attempted"] += 1
+            counts["verified"] += int(report["verified"])
+    return {"attempted": sum(count["attempted"] for count in by_trigger.values()),
+            "verified": sum(count["verified"] for count in by_trigger.values()),
+            "by_trigger": by_trigger}
+
+
 def summarize_results(records: list[dict], *, mode: str, expected=None, expected_samples=None) -> dict:
     """Describe the evaluated selection, including the settings actually saved."""
     summary = summarize(records, expected=expected, expected_samples=expected_samples)
     summary["summary_scope"] = "current_selection"
     summary.update(envelope(mode))
+    summary["proof_completion"] = proof_completion_summary(records)
     summary["missing_samples"] = summary.get("missing_samples", 0) + sum(
         row.get("failure_category") == "missing_sketch" for row in records)
     # Count the shared Draft once per target, and Sketch usage once per sample.
@@ -319,8 +333,8 @@ tactic raw_tactic Skip_Proof skip_proof cheat quick_and_dirty smt_oracle
 """.split())
 
 
-def normalize_proof(proof: str, *, allow_hammer: bool = False) -> str:
-    body = normalize_body(proof, allow_hammer=allow_hammer)
+def normalize_proof(proof: str, *, allow_hammer: bool = False, allow_fact_prefix: bool = False) -> str:
+    body = normalize_body(proof, allow_hammer=allow_hammer, allow_fact_prefix=allow_fact_prefix)
     for token in tokens(body):
         if token.kind not in {"word", "string"}:
             continue
@@ -334,8 +348,8 @@ def normalize_proof(proof: str, *, allow_hammer: bool = False) -> str:
     return body
 
 
-def normalize_sketch(proof: str) -> str:
-    body = normalize_proof(proof, allow_hammer=True)
+def normalize_sketch(proof: str, *, allow_hammer: bool = True, allow_fact_prefix: bool = False) -> str:
+    body = normalize_proof(proof, allow_hammer=allow_hammer, allow_fact_prefix=allow_fact_prefix)
     items = tokens(body)
     for index, token in enumerate(items):
         if token.kind == "word" and token.text == "by":

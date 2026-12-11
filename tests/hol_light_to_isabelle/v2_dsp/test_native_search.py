@@ -115,7 +115,73 @@ class NativeSearchTests(unittest.TestCase):
         self.assertNotIn("v2_control", request["prefix"])
         self.assertNotIn("sorry", request["prefix"])
         self.assertEqual(["v2_control"], request["forbidden_names"])
+        self.assertEqual("60", request["reconstruction_timeout_s"])
         self.assertTrue((directory / "line_mapping.json").is_file())
+
+    def test_completion_request_keeps_oracle_and_uses_the_exact_native_segments(self):
+        record = control_record("by simp")
+        native = NativeSearch(DspConfig(reconstruction_timeout_s=None))
+        directory = self.path / "completion"
+        before = 'proof -' + "\n" + ' have h: "True" by simp' + "\n" + ' show "True"' + "\n"
+        after = "\nqed"
+        site = {"proof_before": before, "proof_after": after}
+        with patch.object(native, "infrastructure", return_value=(self.path, "Prepared")), patch.object(
+                native, "run_build", return_value=0), patch.object(native, "encode_symbols", side_effect=lambda text: text), patch(
+                "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search.read_result", return_value={"success": True}):
+            native.request(record, "using h by assumption", action="complete", heuristics=(),
+                           directory=directory, deadline=time.monotonic() + 30, capture_completion_site=True,
+                           completion_site={**site, "line": "4", "command": "sledgehammer"})
+        request = json.loads((directory / "input.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["isabelle_statement"], request["statement"])
+        self.assertEqual(record["isabelle_proof_prefix"], request["proof_prefix"])
+        self.assertEqual(before, request["completion_prefix"])
+        self.assertEqual(after, request["completion_suffix"])
+        self.assertEqual("true", request["capture_completion_site"])
+        self.assertEqual("3", request["suffix_line_offset"])
+        with self.assertRaises(ValueError):
+            native.request(record, "by simp", action="complete", heuristics=(), directory=directory,
+                           deadline=time.monotonic() + 30, capture_completion_site=True)
+        self.assertIsNone(request["reconstruction_timeout_s"])
+        self.assertEqual("20", request["step_timeout_s"])
+        for body in ("by sorry", "by sledgehammer", "by (tactic fake)"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                native.request(record, body, action="complete", heuristics=(),
+                               directory=directory, deadline=time.monotonic() + 30, completion_site=site)
+
+    def test_reads_completion_site_only_from_a_failed_capture_request(self):
+        path = self.result(success="false", target_closed="false")
+        root = ET.parse(path).getroot()
+        site = ET.SubElement(root, "completion_site")
+        ET.SubElement(site, "line").text = "7"
+        ET.SubElement(site, "proof_before").text = "proof -\n show True"
+        ET.SubElement(ET.SubElement(site, "goals"), "item").text = "True"
+        ET.ElementTree(root).write(path, encoding="utf-8")
+        with self.assertRaises(NativeFailure):
+            read_result(path, self.request, returncode=0)
+        request = {**self.request, "capture_completion_site": "true"}
+        result = read_result(path, request, returncode=0)["completion_site"]
+        self.assertEqual("7", result["line"])
+        self.assertEqual(["True"], result["goals"])
+        self.assertEqual([], result["assumptions"])
+
+    def test_suffix_snapshot_requires_local_capture_and_restores_original_sketch_lines(self):
+        path = self.result(action="complete", success="false", target_closed="false")
+        root = ET.parse(path).getroot()
+        site = ET.SubElement(root, "completion_site")
+        ET.SubElement(site, "line").text = "3"
+        for mode, line in (("completion", "2"), ("search", "2"), ("hammer", "0"), ("terminal_repair", "3")):
+            ET.SubElement(root.find("attempts"), "attempt", success="false", mode=mode, line=line)
+        ET.ElementTree(root).write(path, encoding="utf-8")
+        request = {**self.request, "action": "complete", "capture_completion_site": "true"}
+        with self.assertRaises(NativeFailure):
+            read_result(path, request, returncode=0)
+        request.update(completion_prefix="proof -", completion_suffix="\n have r: P\n by simp",
+                       suffix_line_offset="3")
+        result = read_result(path, request, returncode=0)
+        self.assertEqual("6", result["completion_site"]["line"])
+        self.assertEqual(["2", "5", "0", "6"], [step["line"] for step in result["step_results"]])
+        with self.assertRaises(NativeFailure):
+            read_result(path, {**request, "capture_completion_site": "false"}, returncode=0)
 
     def test_request_excludes_later_theorems_from_executable_prefix(self):
         record = control_record("by simp")

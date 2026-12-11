@@ -14,6 +14,8 @@
   "step_timeout_s": 20,
   "hammer_timeout_s": 60,
   "preplay_timeout_s": 20,
+  "reconstruction_timeout_s": 60,
+  "proof_completion_timeout_s": 300,
   "target_timeout_s": 1800,
   "theory_imports": {
     "Lebesgue_Measure": "HOL-Analysis.Lebesgue_Measure",

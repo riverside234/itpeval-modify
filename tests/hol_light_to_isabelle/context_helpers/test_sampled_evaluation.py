@@ -141,6 +141,110 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_", sketches.read_text(encoding="utf-8"))
 
 
+    def test_completion_is_opt_in_and_reuses_sketches_in_both_schedules(self):
+        activity = Counter()
+        backend = {"backend": "isabelle-native", "isabelle_version": "Isabelle2026", "backend_fingerprint": "fixture"}
+
+        class Native:
+            def request(self, record, sketch, *, action, **options):
+                activity[action] += 1
+                imports = {"resolved_imports": ["Main"]}
+                if action == "context":
+                    return {"success": True, "import_resolution": imports}
+                if action == "search":
+                    failed = {"mode": "hammer", "line": "0", "source_state": "4", "success": False,
+                              "command": "native Sledgehammer", "error": "native Sledgehammer timed out"}
+                    result = {"success": False, "target_closed": False, "failure_category": "timeout",
+                              "step_results": [failed], "error": failed["error"],
+                              "prover_settings": {"goal_before_search": "P"}}
+                    if options.get("capture_completion_site"):
+                        result["completion_site"] = {
+                            "command": "sledgehammer", "line": "3", "goals": ["True"],
+                            "assumptions": ["P"], "chained_facts": [],
+                            "proof_before": "proof -\n show True", "proof_after": "\nqed",
+                        }
+                    return result
+
+                self_site = options.get("completion_site")
+                if self_site:
+                    self_test.assertEqual("using h by assumption", sketch)
+                    self_test.assertEqual(["True"], self_site["goals"])
+                    return {"success": False, "target_closed": False,
+                            "failure_category": "sketch_step_failure", "error": "Undefined fact h"}
+                self_test.assertEqual("by simp", sketch)
+                return {"success": True, "target_closed": True, "isabelle_proof": sketch,
+                        "step_results": [], "import_resolution": imports}
+
+        @asynccontextmanager
+        async def api(config):
+            async def generate(*, system_prompt, user_prompt):
+                if "EXACT COMMAND TO REPLACE" in user_prompt:
+                    activity["local"] += 1
+                    self.assertIn("OPEN ISABELLE SUBGOALS AT THE REPLACEMENT BOUNDARY\nTrue", user_prompt)
+                    self.assertIn("NATIVE FAILURE PHASE\nhammer_timeout", user_prompt)
+                    self.assertIn("GOAL REPORTED DURING NATIVE SEARCH (diagnostic)\nP", user_prompt)
+                    self.assertIn("Earlier using and unfolding commands have already run", user_prompt)
+                    return "<think>PRIVATE_THINKING</think>using h by assumption"
+                if "LOCAL COMPLETION DIAGNOSTIC" in user_prompt:
+                    activity["full"] += 1
+                    self.assertIn("Undefined fact h", user_prompt)
+                    self.assertIn("OPEN SUBGOALS IN THE FAILED SKETCH (diagnostic)\nTrue", user_prompt)
+                    self.assertIn("FAILED SKETCH COMMAND AT LINE 3\nsledgehammer", user_prompt)
+                    self.assertNotIn("EXACT COMMAND TO REPLACE", user_prompt)
+                else:
+                    activity["sketch"] += 1
+                return "by simp"
+
+            yield generate
+
+        self_test = self
+        report_dir = self.work / "eval-res"
+        dataset = replace(runner.DATASETS["babel-formal"], results_dir=str(self.work))
+        argv = ["run", "--dataset", "babel-formal", "--count", "1", "--seed", "8", "--workers", "2",
+                "--sketch-concurrency", "2"]
+        with patch.dict(runner.DATASETS, {"babel-formal": dataset}), patch.dict(
+                runner.EXTRACT, {"babel-formal": lambda: self.population}), patch.object(
+                runner, "REPORTS", report_dir), patch(
+                WORKFLOW + ".prepare_batch", side_effect=lambda config, records, plan: (config, backend, lambda _: Native())), patch(
+                NATIVE + ".generate_sketch.async_draft_model", api), patch(
+                NATIVE + ".proof_completion.async_draft_model", api), patch(
+                NATIVE + ".parallel.available_cpus", return_value=2), patch(
+                NATIVE + ".parallel.available_memory_bytes", return_value=16 * 1024**3):
+            with patch("sys.argv", argv):
+                self.assertEqual(0, runner.main())
+            self.assertEqual(0, activity["complete"])
+
+            with patch("sys.argv", [*argv, "--proof-completion"]):
+                self.assertEqual(0, runner.main())
+                self.assertEqual(0, runner.main())  # cached checked completion
+            self.assertEqual(1, activity["sketch"])
+            self.assertEqual(2, activity["complete"])
+
+            with patch("sys.argv", [*argv, "--proof-completion", "--staged", "--no-resume"]):
+                self.assertEqual(0, runner.main())
+
+        output = self.work / "context_helpers" / "sampled" / "n1-seed-8" / "expand"
+        baseline, = read_jsonl(output / "verified.jsonl")
+        result, = read_jsonl(output / "proof-completion" / "verified.jsonl")
+        self.assertFalse(baseline["verified"])
+        self.assertTrue(result["verified"])
+        self.assertTrue(result["native_search"]["target_closed"])
+        self.assertNotIn("failed_obligation", result)
+        self.assertNotIn("PRIVATE_THINKING", str(result))
+        self.assertEqual("hammer_timeout", result["proof_completion"]["trigger"])
+        self.assertEqual("3", result["proof_completion"]["initial_failure"]["sketch_line"])
+        self.assertEqual(["failed", "verified"],
+                         [row["status"] for row in result["proof_completion"]["attempts"]])
+        self.assertEqual(2, activity["sketch"])
+        self.assertEqual(2, activity["local"])
+        self.assertEqual(2, activity["full"])
+        reports = list(report_dir.glob("*-proof-completion.md"))
+        self.assertEqual(2, len(reports))
+        for report in reports:
+            contents = report.read_text(encoding="utf-8")
+            self.assertIn("Verified by native search **0/1**", contents)
+            self.assertIn("LLM completion verified **1/1**", contents)
+
     def test_failure_report_preserves_context_api_and_proof_diagnostics(self):
         output = self.work / "expand"
         report = self.work / "failure" / "test.md"

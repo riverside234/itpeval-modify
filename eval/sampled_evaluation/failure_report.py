@@ -55,6 +55,12 @@ def write_failure_report(path, *, output, total, outcomes, inspect_only=False, e
                 stage = f"{stage} ({phase})"
             category = row.get("failure_category") or "unspecified"
             reason = detail.get("reason") or "The checker recorded no diagnostic message."
+            attempts = (row.get("proof_completion") or {}).get("attempts") or ()
+            if attempts:
+                repair_error = diagnostic_excerpt(attempts[-1].get("error"))
+                reason = f"{reason} LLM completion tried {', '.join(attempt['scope'] for attempt in attempts)}."
+                if repair_error:
+                    reason += f" Last attempt reported {repair_error}"
             groups[stage, category, reason].append(target_label(row["target"], detail))
 
         failed = sum(len(targets) for targets in groups.values())

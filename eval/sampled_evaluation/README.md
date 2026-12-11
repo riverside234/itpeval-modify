@@ -58,6 +58,37 @@ The failure report gives the recorded reason, affected targets, and any
 known Isabelle sketch line. The runner refreshes both reports when resuming
 the same sample. Offline inspections report problems with context preparation.
 
+## LLM proof completion
+
+Add the flag to reuse the sampled cohort and its compatible saved Sketches.
+
+~~~bash
+python -m eval.sampled_evaluation.run \
+  --dataset most-match --count 50 --seed 42 \
+  --config eval/configs/hol_light_to_isabelle/v2_dsp_most_match_2026.example.json \
+  --llm-config eval/configs/inference/api.example.json \
+  --workers 55 --sketch-concurrency 24 --proof-completion
+~~~
+
+The Sketch profile is also used for proof completion. Each LLM phase observes
+the `--sketch-concurrency` cap, and a theorem continues to hold one shared
+worker slot during completion. Both overlap and `--staged` scheduling support
+the flag. Use `--staged` for vLLM with `--sketch-concurrency 1`.
+
+If a local repair succeeds and a later block times out, the next local request
+uses the checked prefix and the new subgoals. Each distinct timed-out block
+can receive one local attempt within the shared per-Sketch time budget.
+Only a fully verified theorem counts toward the verification rate.
+
+Verified results, outcomes, and proof work files for this mode are under
+`expand/proof-completion/` in the sample directory. The report and failure
+summary have a `-proof-completion` suffix. The report shows native passes and
+LLM recoveries from Hammer and reconstruction timeouts separately. The
+`--export-theories` option reads the checked results for the selected mode.
+
+See the [native configuration](../pipeline/hol_light_to_isabelle/babel_formal_pipeline/v2_dsp/README.md#proof-completion-and-time-budgets)
+for the reconstruction and completion time budgets.
+
 ## Export proofs for Isabelle/jEdit
 
 Add `--export-theories DIR` to the sampled command to export every verified

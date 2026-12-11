@@ -12,6 +12,7 @@ from .export_dsp import export_inputs, export_record
 from .generate_sketch import generate_sketches
 from .input_contract import MODES, cli_mode, envelope, load_inputs, output_path, validate_artifacts
 from .preflight import preflight
+from .proof_completion import ProofCompletion
 from .prove import prove_sketches
 from .runtime import DspConfig
 from .parallel import add_parallel_arguments, parallel_options, plan_parallel, gate_records
@@ -38,6 +39,8 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
     parser.add_argument("--skip-sketch", action="store_true")
+    parser.add_argument("--proof-completion", action="store_true",
+                        help="Use the Sketch model to complete proofs after native search timeouts")
     parser.add_argument("--dry-run", action="store_true")
     add_parallel_arguments(parser)
     if expected_source in {"hol-most-match", "hundred-theorems"}:
@@ -130,7 +133,9 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
     proof_input = args.sketch_output
     if not repo_path(proof_input).is_file():
         parser.error("requested saved Sketch artifact does not exist")
+    completion = ProofCompletion(llm) if args.proof_completion else None
     results = prove_sketches(config=config, input_path=proof_input, output_path=args.output,
+        proof_completion=completion,
         prove_output=args.prove_output, **filters,
         resume=not args.no_resume, expected=exported,
         expected_samples=args.samples, results_dir=run_dir, sketch_source=mode, expected_source=expected_source,

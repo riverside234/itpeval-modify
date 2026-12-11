@@ -14,11 +14,12 @@ from ..common import RESULTS_DIR, repo_path
 from ..theory_context import validate_context
 from .input_contract import clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_sketch, normalize_proof
 from .native_search import NativeFailure, NativeSearch
+from .proof_completion import timeout_trigger
 from .runtime import DspConfig
 
 ProofFailure = NativeFailure  # Preserve the old exception import for callers.
 
-CHECKER_VERSION = "dsp_isabelle2026_native_p15"
+CHECKER_VERSION = "dsp_isabelle2026_native_p16"
 HEURISTICS = (
     "by auto", "by simp", "by blast", "by fastforce", "by force", "by eval",
     "by presburger", "by sos", "by arith", "by linarith", "by (auto simp: field_simps)",
@@ -41,7 +42,7 @@ def verification_input(record: dict, mode: str) -> dict:
     """A new check cannot inherit diagnostics or success artifacts from an old job."""
     result = clean_record(record, mode)
     for name in (
-        "failed_obligation", "search_summary", "native_search", "native_replay", "native_result", "native_context", "prover_settings", "workdir",
+        "failed_obligation", "proof_completion", "search_summary", "native_search", "native_replay", "native_result", "native_context", "prover_settings", "workdir",
         "search_directory", "build_directory", "build_session", "build_log_path",
         "build_log_excerpt", "build_returncode", "build_metrics", "termination_hint", "parent_session", "replay_theory_path", "replay_log_path",
         "replay_verified", "verification_method", "pisa_result", "dsp_result", "import_resolution", "verify_fingerprint", "verify_duration_seconds", "backend_metadata", "isabelle_proof",
@@ -80,6 +81,11 @@ def failure_obligation(steps: list[dict]) -> dict:
     current = [step for step in steps if step.get("source_state") == state]
     result["hammer_attempted"] = any(step.get("mode") == "hammer" for step in current)
     result["candidate_timeout_count"] = sum(step.get("timeout_scope") == "candidate" for step in current)
+    timed_reconstructions = [step.get("command", "")[:1600] for step in current
+                             if step.get("mode") == "reconstruction" and not step.get("success")
+                             and step.get("timeout_scope") in {"candidate", "target"}]
+    if timed_reconstructions:
+        result["timed_reconstructions"] = timed_reconstructions
     for step in reversed(steps[:-1]):
         if (step.get("mode") in {"search", "target"} and step.get("success")
                 and step.get("command", "").strip()):
@@ -141,7 +147,7 @@ class Checker:
                 **context.metadata, "native_result": result}
 
     def check(self, record: dict, *, backend_metadata: dict | None = None,
-              force_hammer: bool = False) -> dict:
+              force_hammer: bool = False, proof_completion=None) -> dict:
         mode = mode_of(record)
         result = {**verification_input(record, mode), **envelope(mode), "checker_version": CHECKER_VERSION,
                   "verification_method": "isabelle2026_native_completion",
@@ -164,16 +170,27 @@ class Checker:
             result["workdir"] = str(directory)
             native = self.native_factory(self.config)
             stage = "worker_failure"
+            heuristics = () if force_hammer else HEURISTICS
+            options = {"capture_completion_site": True} if proof_completion is not None else {}
             search = native.request(record, sketch, directory=directory / "search", action="search",
-                                    heuristics=() if force_hammer else HEURISTICS, deadline=deadline)
-            result["native_search"] = search
-            result["step_results"] = search["step_results"]
-            result["search_summary"] = search_summary(search["step_results"])
-            result["prover_settings"] = search.get("prover_settings", {})
-            if not search["success"] or not search.get("target_closed"):
+                                    heuristics=heuristics, deadline=deadline, **options)
+            completion_started = None
+            while True:
+                site = search.pop("completion_site", None)
+                result["native_search"] = search
+                result["step_results"].extend(search["step_results"])
+                result["search_summary"] = search_summary(result["step_results"])
+                result["prover_settings"] = search.get("prover_settings", {})
+                if search["success"] and search.get("target_closed"):
+                    result.pop("failed_obligation", None)
+                    break
+
                 message = search.get("error") or "target is open"
-                result["failed_obligation"] = failure_obligation(search["step_results"])
-                obligation = result["failed_obligation"]
+                # State IDs restart in every native job. Diagnose this job alone.
+                obligation = failure_obligation(search["step_results"])
+                if site and site.get("line"):
+                    obligation["line"] = site["line"]
+                result["failed_obligation"] = obligation
                 if (obligation.get("mode") in {"hammer", "reconstruction"}
                         and search.get("prover_settings", {}).get("goal_before_search")):
                     if obligation.get("goal_diagnostic"):
@@ -189,9 +206,24 @@ class Checker:
                 if (not last_step.get("success") and last_step.get("error")
                         and last_step["error"] not in message):
                     message += f" (line {last_step.get('line', '?')}): {last_step['error']}"
-                raise NativeFailure(search.get("failure_category") or "incomplete_proof", message)
-            # The native job has already executed every command, reconstructed each
-            # gap and closed this target. There is no second proof build.
+                failure = NativeFailure(search.get("failure_category") or "incomplete_proof", message)
+                trigger = timeout_trigger(search, obligation)
+                if trigger is not None:
+                    obligation["timeout_kind"] = trigger
+                if proof_completion is None or (trigger is None and completion_started is None):
+                    raise failure
+                if completion_started is None:
+                    completion_started = time.monotonic()
+                # A closed local obligation can expose a new timeout in the
+                # suffix. Only a closed target ends the loop successfully.
+                checked, result["proof_completion"] = proof_completion.complete(
+                    record, sketch, native=native, directory=directory, config=self.config, heuristics=heuristics,
+                    trigger=trigger, baseline=search, obligation=obligation, site=site,
+                    started=completion_started, report=result.get("proof_completion"))
+                if checked is None:
+                    raise failure
+                search = checked
+            # The successful native job has already executed the proof and closed the target.
             result["isabelle_proof"] = normalize_proof(search["isabelle_proof"])
             result["prove_success"] = result["verified"] = True
         except Exception as exc:

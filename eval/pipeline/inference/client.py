@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import json
 import os
 import re
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
@@ -82,15 +83,21 @@ def _usage(response: Any) -> dict:
     return result
 
 
-def _request(config: InferenceConfig, url: str, payload: dict | None = None) -> dict:
+def _request(config: InferenceConfig, url: str, payload: dict | None = None, *,
+             deadline: float | None = None) -> dict:
     key = os.environ.get(config.api_key_env,"EMPTY") if config.api_key_env else "EMPTY"
     request = Request(url, headers={"Content-Type":"application/json","Authorization":"Bearer "+key},
                       data=json.dumps(payload,ensure_ascii=False).encode("utf-8") if payload is not None else None)
+    timeout = config.timeout_s or 3600
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise InferenceError("vLLM request deadline exceeded")
     try:
         # A local model endpoint must not be routed through HTTP_PROXY.
         open_request = (build_opener(ProxyHandler({})).open
                         if urlsplit(url).hostname in {"localhost","127.0.0.1","::1"} else urlopen)
-        with open_request(request,timeout=config.timeout_s or 3600) as response:
+        with open_request(request,timeout=timeout) as response:
             result = json.load(response)
     except HTTPError as exc:
         # Never persist error bodies that may echo prompts or model reasoning.
@@ -106,12 +113,13 @@ def _request(config: InferenceConfig, url: str, payload: dict | None = None) -> 
     return result
 
 
-def server_preflight(config: InferenceConfig) -> dict:
+def server_preflight(config: InferenceConfig, *, deadline: float | None = None) -> dict:
     if config.backend != "vllm":
         raise ValueError("server_preflight requires vllm")
     if config.server_info is None:
         raise InferenceError("missing server manifest; start vllm/launch_qwen.sh first")
-    models = _request(config,config.base_url.rstrip("/")+"/models").get("data",[])
+    budget = {} if deadline is None else {"deadline": deadline}
+    models = _request(config,config.base_url.rstrip("/")+"/models", **budget).get("data",[])
     matching = [model for model in models if model.get("id") == config.model]
     if len(matching) != 1:
         raise InferenceError("vLLM does not serve the requested model alias")
@@ -119,18 +127,19 @@ def server_preflight(config: InferenceConfig) -> dict:
     if model.get("root") != config.server_info["model_path"]:
         raise InferenceError("vLLM model root does not match the pinned server manifest")
     base = config.base_url.rstrip("/").removesuffix("/v1")
-    version = _request(config,base+"/version").get("version")
+    version = _request(config,base+"/version", **budget).get("version")
     if version != config.server_info["versions"].get("vllm"):
         raise InferenceError("vLLM runtime version does not match the server manifest")
     return {"model":config.model,"vllm_version":version}
 
 
-def token_budget(config: InferenceConfig, messages: list[dict]) -> dict:
+def token_budget(config: InferenceConfig, messages: list[dict], *, deadline: float | None = None) -> dict:
     base = config.base_url.rstrip("/").removesuffix("/v1")
+    options = {} if deadline is None else {"deadline": deadline}
     response = _request(config,base+"/tokenize",{
         "model":config.model,"messages":messages,"add_generation_prompt":True,
         "chat_template_kwargs":config.template_kwargs(),
-    })
+    }, **options)
     count = response.get("count")
     limit = config.server_info["settings"].get("max_model_len")
     actual_limit = response.get("max_model_len",limit)
@@ -218,7 +227,8 @@ async def async_api_generator(config: InferenceConfig):
         yield generate
 
 
-def generate_text(*, system_prompt: str, user_prompt: str, config: InferenceConfig) -> GeneratedText:
+def generate_text(*, system_prompt: str, user_prompt: str, config: InferenceConfig,
+                  deadline: float | None = None) -> GeneratedText:
     if config.backend == "api":
         import openai
 
@@ -231,13 +241,14 @@ def generate_text(*, system_prompt: str, user_prompt: str, config: InferenceConf
             raise _api_error(exc) from None
         return _api_result(response, config)
 
-    server_preflight(config)
+    options = {} if deadline is None else {"deadline": deadline}
+    server_preflight(config, **options)
     messages = [{"role":"system","content":system_prompt},{"role":"user","content":user_prompt}]
-    budget = token_budget(config,messages)
+    budget = token_budget(config,messages, **options)
     response = _request(config,config.base_url.rstrip("/")+"/chat/completions",{
         "model":config.model,"messages":messages,"max_tokens":config.max_output_tokens,
         "stream":False, **config.sampling(), "chat_template_kwargs":config.template_kwargs(),
-    })
+    }, **options)
     choices = response.get("choices")
     if not isinstance(choices,list) or len(choices) != 1:
         raise InferenceError("vLLM must return exactly one completion")

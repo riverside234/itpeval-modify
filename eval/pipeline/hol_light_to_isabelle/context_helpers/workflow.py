@@ -15,11 +15,14 @@ from ..babel_formal_pipeline.theory_context import validate_context
 from ..babel_formal_pipeline.v2_dsp.checker import Checker
 from ..babel_formal_pipeline.v2_dsp.export_dsp import export_record
 from ..babel_formal_pipeline.v2_dsp.generate_sketch import generate_sketches, validate_sketch_concurrency
-from ..babel_formal_pipeline.v2_dsp.input_contract import clean_record, envelope, load_inputs, validate_artifacts
+from ..babel_formal_pipeline.v2_dsp.input_contract import (
+    clean_record, envelope, load_inputs, proof_completion_summary, validate_artifacts,
+)
 from ..babel_formal_pipeline.v2_dsp.native_search import NativeFailure, inherits_core_set
 from ..babel_formal_pipeline.v2_dsp.parallel import (
     add_parallel_arguments, completed_jobs, parallel_options, plan_parallel, prepare_batch,
 )
+from ..babel_formal_pipeline.v2_dsp.proof_completion import ProofCompletion
 from ..babel_formal_pipeline.v2_dsp.prove import prove_sketches
 from ..babel_formal_pipeline.v2_dsp.runtime import DspConfig
 from ..babel_formal_pipeline.common import (
@@ -143,9 +146,13 @@ def export_selected(prepared, helper_config, dataset):
     return exported, reports, blocked
 
 
-def check_outputs(output, arm, *, expected_source=None):
-    for name in ("inputs.jsonl", "sketches.jsonl", "verified.jsonl"):
-        path = output / name
+def verification_directory(output, proof_completion):
+    return output / "proof-completion" if proof_completion else output
+
+
+def check_outputs(output, arm, *, expected_source=None, proof_completion=False):
+    for path in (output / "inputs.jsonl", output / "sketches.jsonl",
+                 verification_directory(output, proof_completion) / "verified.jsonl"):
         if path.is_file():
             previous = read_jsonl(path)
             validate_artifacts(previous, MODE)
@@ -188,16 +195,18 @@ def save_outcomes(output, results, reports, *, arm, settings_sha):
             "hammer_calls": (result.get("search_summary") or {}).get("hammer_attempts", 0),
             "reconstructions": (result.get("search_summary") or {}).get("reconstruction_attempts", 0),
         }
+        if result.get("proof_completion"):
+            outcome["proof_completion"] = result["proof_completion"]
         if not outcome["verified"]:
             outcome["failure_detail"] = failure_detail(result, report, obligation)
         outcomes.append(outcome)
     write_jsonl(output / "outcomes.jsonl", outcomes)
 
 
-def compare_arms(root):
+def compare_arms(root, *, proof_completion=False):
     outcomes = {}
     for arm in ARMS:
-        path = root / arm / "outcomes.jsonl"
+        path = verification_directory(root / arm, proof_completion) / "outcomes.jsonl"
         if path.is_file():
             outcomes[arm] = {tuple(row["target"]): row for row in read_jsonl(path)}
     summary = {}
@@ -225,12 +234,13 @@ def compare_arms(root):
             "both_fail": counts[False, False], "outcomes": paired,
         }
     if summary:
-        write_json(root / "comparison.json", summary)
+        name = "comparison-proof-completion.json" if proof_completion else "comparison.json"
+        write_json(root / name, summary)
 
 
 def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect_only,
                    native_config=None, llm=None, parallel=None, resume=True, sketch_concurrency=1,
-                   overlap=False):
+                   overlap=False, proof_completion=False):
     if not records:
         raise ValueError("no matching extraction records")
     dataset = dataset_for(records[0])
@@ -245,7 +255,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         raise ValueError("native fact inspection requires a native configuration")
     if not inspect_only:
         validate_sketch_concurrency(sketch_concurrency, llm)
-        check_outputs(output, arm, expected_source=dataset.source)
+        check_outputs(output, arm, expected_source=dataset.source, proof_completion=proof_completion)
     prepared = prepare_records(records, helper_config, arm=arm, dataset_root=dataset_root)
     setup_s, prepared_native, plan = 0.0, None, None
     if native_config is not None:
@@ -266,7 +276,10 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
                        source_helpers=sum(len(item.get("included", ())) for item in expansions))
     if inspect_only:
         return summary
-    inputs, sketches, verified = (output / filename for filename in ("inputs.jsonl", "sketches.jsonl", "verified.jsonl"))
+    proof_output = verification_directory(output, proof_completion)
+    completion = ProofCompletion(llm, concurrency=sketch_concurrency) if proof_completion else None
+    inputs, sketches = output / "inputs.jsonl", output / "sketches.jsonl"
+    verified = proof_output / "verified.jsonl"
     write_jsonl(inputs, exported)
     sketch_options = dict(
         input_path=str(inputs), output_path=str(sketches), samples=1, resume=resume,
@@ -276,14 +289,16 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
     if overlapping:
         written, results, proof_plan = generate_and_prove(
             sketch_options=sketch_options, config=native_config, parallel=parallel,
-            prepared_native=prepared_native, expected=exported, output_path=verified)
+            prepared_native=prepared_native, expected=exported, output_path=verified,
+            proof_completion=completion)
         summary["proof_parallelism"] = proof_plan
     else:
         written = generate_sketches(**sketch_options)
         results = prove_sketches(
             config=native_config, input_path=str(sketches), output_path=str(verified), prove_output=None,
-            resume=resume, expected=exported, expected_samples=1, results_dir=str(output),
-            sketch_source=MODE, expected_source=dataset.source, prepared_native=prepared_native, **parallel)
+            resume=resume, expected=exported, expected_samples=1, results_dir=str(proof_output),
+            sketch_source=MODE, expected_source=dataset.source, prepared_native=prepared_native,
+            proof_completion=completion, **parallel)
     schedule = "overlap" if overlapping else "staged"
     # A cold baseline can create the HOL heap during setup. Pair on release,
     # sources, worker code and configuration rather than the pre-build heap list.
@@ -295,13 +310,16 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         settings.append({"sketch_concurrency": sketch_concurrency})
     if overlapping:
         settings.append(schedule)
+    if completion is not None:
+        settings.append({"proof_completion": completion.metadata()})
+        summary["proof_completion"] = proof_completion_summary(results)
     settings = fingerprint(settings)
-    save_outcomes(output, results, reports, arm=arm, settings_sha=settings)
-    compare_arms(output.parent)
+    save_outcomes(proof_output, results, reports, arm=arm, settings_sha=settings)
+    compare_arms(output.parent, proof_completion=proof_completion)
     summary.update(new_sketch_rows=written, verified=sum(row["verified"] for row in results),
                    sketch_concurrency=sketch_concurrency, schedule=schedule,
                    verification_summary=str(verified.with_suffix(".summary.json")))
-    write_json(output / "run.json", summary)
+    write_json(proof_output / "run.json", summary)
     return summary
 
 
@@ -321,7 +339,9 @@ def main():
                         help="Follow pinned HOL Light load directives. Overrides cross_file in --helper-config.")
     parser.add_argument("--config", help="Native Isabelle2026 configuration for lab runs")
     parser.add_argument("--llm-config", help="API or vLLM profile for the existing direct sketch")
-    parser.add_argument("--sketch-concurrency", type=int, default=1, help="Concurrent OpenAI Sketch requests")
+    parser.add_argument("--sketch-concurrency", type=int, default=1, help="Concurrent requests per LLM phase")
+    parser.add_argument("--proof-completion", action="store_true",
+                        help="Use the Sketch model to complete proofs after native search timeouts")
     parser.add_argument("--inspect-only", action="store_true", help="Write a selection comparison without inference")
     parser.add_argument("--native-facts", action="store_true", help="Resolve a shortlist in the native Isabelle context")
     parser.add_argument("--samples", type=int, choices=[1], default=1)
@@ -357,7 +377,8 @@ def main():
             dataset_root=args.dataset_root, inspect_only=args.inspect_only,
             native_config=DspConfig.load(args.config) if use_native else None,
             llm=None if args.inspect_only else resolve_model_config(args.llm_config, default_effort="high"),
-            parallel=parallel_options(args), resume=not args.no_resume, sketch_concurrency=args.sketch_concurrency)
+            parallel=parallel_options(args), resume=not args.no_resume, sketch_concurrency=args.sketch_concurrency,
+            proof_completion=args.proof_completion)
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(summary, indent=2))

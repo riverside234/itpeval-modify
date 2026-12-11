@@ -2,7 +2,7 @@
 
 Sketch prompts explicitly prohibit `nlinarith` in both direct and saved-Draft modes.
 Native defaults and supplied configs use `hammer_timeout_s=60`,
-`preplay_timeout_s=20`, and `step_timeout_s=20`. The optional heuristic allowance
+`preplay_timeout_s=20`, `step_timeout_s=20`, and `reconstruction_timeout_s=60`. The optional heuristic allowance
 is therefore 40 seconds per gap. Explicit settings in a lab `.local.json` take
 precedence over runtime defaults.
 
@@ -62,6 +62,38 @@ new intermediate claims must be proved with `quick_and_dirty` and `smt_oracle`
 disabled. Context guards reject direct self-import, inherited target theories,
 and previously available target/later facts. Removing replay does not remove
 these checks or the checked reconstruction of each Sledgehammer result.
+
+## Proof completion and time budgets
+
+The native checker gives each reconstruction candidate 60 seconds by default.
+Set `reconstruction_timeout_s` to a positive number for a different limit, or to
+JSON `null` to let it use the remaining `target_timeout_s` budget. The Hammer,
+preplay, and ordinary Isar step budgets are configured separately.
+
+Add `--proof-completion` on the dataset DSP runner, the context helper workflow,
+or the sampled evaluator to use the Sketch model for completion. On the
+standalone `v2_dsp.prove` command, `--proof-completion --llm-config PATH` selects
+the inference profile for saved Sketches. The flag is off by default.
+
+After a recorded Hammer or reconstruction timeout, Isabelle reports the exact
+source command, checked prefix, subgoals, and local facts when available.
+The LLM gets one local attempt per distinct timed-out obligation. Isabelle
+must close that obligation before searching the remaining Sketch. If a later
+obligation times out, the next job rechecks the accumulated proof prefix,
+including all successful patches, and asks the model to fill only the new gap.
+If local repair fails or the worker cannot provide a usable state, the model
+can still attempt one full proof within the remaining budget.
+
+In `proof_completion.attempts`, `local_closed` records progress to the next
+Sketch line. Only closure of the entire theorem and its scopes earns `verified`.
+The report keeps the initial failure. On failure, `failed_obligation` points
+to the last unresolved native obligation.
+
+Set `proof_completion_timeout_s` to control the separate budget for model calls
+and Isabelle checking after the native run fails. It defaults to 300 seconds
+per Sketch. Each local attempt can use at most half the original budget
+and all attempts share the same deadline. Advancing to a later obligation
+does not reset the timer.
 
 ## Lab setup
 

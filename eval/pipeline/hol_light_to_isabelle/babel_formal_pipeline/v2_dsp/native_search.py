@@ -239,14 +239,28 @@ def read_result(path: Path, request: dict, *, returncode: int) -> dict:
     required = {"proof", "error", "category", "attempts", "settings"}
     if request["action"] == "inspect_facts":
         required.add("facts")
+    site = root.find("completion_site")
+    can_capture = request["action"] == "search" or (
+        request["action"] == "complete" and "completion_prefix" in request and "completion_suffix" in request)
+    if site is not None and can_capture and request.get("capture_completion_site") == "true":
+        required.add("completion_site")
     if set(child.tag for child in root) != required or any(len(root.findall(name)) != 1 for name in required):
         raise NativeFailure("protocol_error", "missing, repeated or unknown result fields")
+    # The worker tokenizes each remaining suffix from line one. Only its
+    # source commands refer to the original Sketch, never the generated patch.
+    offset = int(request.get("suffix_line_offset", "0"))
+
+    def original_line(line):
+        return str(int(line) + offset) if line.isdigit() and int(line) > 0 else line
+
     rows = []
     for item in root.findall("attempts/attempt"):
         if item.get("success") not in {"true", "false"}:
             raise NativeFailure("protocol_error", "invalid native attempt status")
         row = dict(item.attrib)
         row["success"] = row["success"] == "true"
+        if offset and row.get("mode") in {"search", "terminal_repair"} and "line" in row:
+            row["line"] = original_line(row["line"])
         row.update({child.tag: child.text or "" for child in item})
         rows.append(row)
     result = {"success": root.get("success") == "true", "target_closed": root.get("target_closed") == "true",
@@ -255,6 +269,15 @@ def read_result(path: Path, request: dict, *, returncode: int) -> dict:
               "step_results": rows,
               "prover_settings": {item.get("name"): item.text or "" for item in root.findall("settings/param")},
               "result_path": str(path), "request_id": request["request_id"]}
+    if site is not None:
+        if result["success"] or result["target_closed"]:
+            raise NativeFailure("protocol_error", "completion site requires a failed proof")
+        result["completion_site"] = {
+            "line": original_line(site.findtext("line", "")),
+            **{name: site.findtext(name, "") for name in ("proof_before", "proof_after", "command")},
+            **{name: [item.text or "" for item in site.findall(f"{name}/item")]
+               for name in ("goals", "assumptions", "chained_facts")},
+        }
     if request["action"] == "inspect_facts":
         if result["target_closed"] or result["isabelle_proof"]:
             raise NativeFailure("protocol_error", "fact inspection must leave the target open")
@@ -264,9 +287,9 @@ def read_result(path: Path, request: dict, *, returncode: int) -> dict:
         details = build_diagnostics(path.parent, returncode)
         result.update(details, success=False, failure_category="worker_failure",
                       error=build_error("native process failed; " + result["error"], details))
-    if result["success"] and request["action"] == "search" and not result["target_closed"]:
-        raise NativeFailure("protocol_error", "native success did not close the selected target")
-    if result["success"] and request["action"] == "search":
+    if result["success"] and request["action"] in {"search", "complete"}:
+        if not result["target_closed"]:
+            raise NativeFailure("protocol_error", "native success did not close the selected target")
         result["isabelle_proof"] = normalize_proof(result["isabelle_proof"])
     return result
 
@@ -347,10 +370,15 @@ class NativeSearch:
         return "".join(mapping.get(char, char) for char in text)
 
     def request(self, record: dict, sketch: str, *, directory: Path, action: str,
-                heuristics: tuple[str, ...], deadline: float, fact_names: tuple[str, ...] = ()) -> dict:
+                heuristics: tuple[str, ...], deadline: float, fact_names: tuple[str, ...] = (),
+                capture_completion_site: bool = False, completion_site: dict | None = None) -> dict:
         context = validate_context(record)
-        if action not in {"context", "search", "inspect_facts"}:
+        if action not in {"context", "search", "inspect_facts", "complete"}:
             raise ValueError("unsupported native action")
+        if completion_site is not None and action != "complete":
+            raise ValueError("local application requires complete")
+        if capture_completion_site and action != "search" and completion_site is None:
+            raise ValueError("site capture requires search or a local completion")
         if action == "inspect_facts":
             if (sketch or heuristics or len(fact_names) > MAX_INSPECT_FACTS
                     or any(not isinstance(name, str) or len(name) > 240 or not FACT_NAME.fullmatch(name)
@@ -358,8 +386,9 @@ class NativeSearch:
                 raise ValueError("fact inspection accepts only a bounded list of unique literal fact names")
         elif fact_names:
             raise ValueError("fact_names requires the inspect_facts action")
-        if action == "search":
-            sketch = normalize_sketch(sketch)
+        if action in {"search", "complete"}:
+            sketch = normalize_sketch(sketch, allow_hammer=action == "search",
+                                      allow_fact_prefix=completion_site is not None)
         prefix, resolution = resolve_imports(context.prefix, self.config, theory_name=context.theory_name)
         imports = resolution["resolved_imports"]
         external_sessions = sorted(set(resolution["session_dependencies"]) &
@@ -385,11 +414,20 @@ class NativeSearch:
                    "auxiliary_sources": [f"{item['file']}:{item['sha256']}" for item in auxiliary],
                    "context_step_timeout_s": str(self.config.context_step_timeout_s),
                    "step_timeout_s": str(self.config.step_timeout_s),
+                   "reconstruction_timeout_s": (str(self.config.reconstruction_timeout_s)
+                                                if self.config.reconstruction_timeout_s is not None else None),
+                   "capture_completion_site": str(capture_completion_site).lower(),
                    "hammer_timeout_s": str(self.config.hammer_timeout_s),
                    "preplay_timeout_s": str(self.config.preplay_timeout_s),
                    "remaining_s": str(max(0.001, deadline - time.monotonic()))}
         if action == "inspect_facts":
             request["fact_names"] = list(fact_names)
+        if completion_site is not None:
+            request["completion_prefix"] = completion_site["proof_before"]
+            request["completion_suffix"] = completion_site["proof_after"]
+            if capture_completion_site:
+                line = int(completion_site.get("line") or 1)
+                request["suffix_line_offset"] = str(line - 1 + completion_site.get("command", "").count("\n"))
         request["input_sha256"] = fingerprint(request)
         root = ET.Element("dsp_request", schema=PROTOCOL_VERSION, **{
             k: request[k] for k in ("request_id", "input_sha256", "action")})

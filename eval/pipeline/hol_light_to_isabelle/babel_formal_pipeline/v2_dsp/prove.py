@@ -17,6 +17,8 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime im
 from .parallel import add_parallel_arguments, parallel_options, plan_parallel, prepare_batch, completed_jobs
 from .input_contract import (cli_mode, MODES, align_samples, envelope, load_inputs, output_path as native_output_path,
                              validate_artifacts, save_results)
+from .proof_completion import ProofCompletion
+from eval.pipeline.proof_transfer.llm import resolve_model_config
 
 
 DEFAULT_OUTPUT = native_output_path(None, results_dir=RESULTS_DIR, filename="verified.jsonl", mode="draft")
@@ -32,11 +34,12 @@ def verification_cache(output, mode, *, resume):
 
 
 def check_sketch(record, *, config, backend, native_factory, results_dir, sketch_source,
-                 completed, backend_error=None):
-    identity = fingerprint({
-        **envelope(sketch_source), "record": record, "backend": backend,
-        "config": config.__dict__, "checker_version": CHECKER_VERSION,
-    })
+                 completed, backend_error=None, proof_completion=None):
+    settings = {**envelope(sketch_source), "record": record, "backend": backend,
+                "config": config.__dict__, "checker_version": CHECKER_VERSION}
+    if proof_completion is not None:
+        settings["proof_completion"] = proof_completion.metadata()
+    identity = fingerprint(settings)
     if backend_error is None and identity in completed:
         return completed[identity]
     if backend_error is not None and not record.get("sketch_error"):
@@ -47,7 +50,7 @@ def check_sketch(record, *, config, backend, native_factory, results_dir, sketch
                   "verify_error": f"{type(backend_error).__name__}: {backend_error}"}
     else:
         result = Checker(config, results_dir=results_dir, native_factory=native_factory).check(
-            record, backend_metadata=backend)
+            record, backend_metadata=backend, proof_completion=proof_completion)
     result["verify_fingerprint"] = identity
     return result
 
@@ -62,7 +65,7 @@ def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
                    workers: int = 1, threads_per_worker: int | None = None,
                    memory_per_worker_gb: float = 4.0,
                    dependency_jobs: int | None = None, dependency_threads: int | None = None,
-                   prepared_native=None) -> list[dict]:
+                   prepared_native=None, proof_completion: ProofCompletion | None = None) -> list[dict]:
     """Accept this run's prepared backend and worker factory after a context gate."""
     records = load_inputs(input_path, mode=sketch_source, artifacts=True, samples=True, topic=topic, target_key=target_key, limit=limit)
     records = align_samples(records, expected, expected_samples, mode=sketch_source)
@@ -99,7 +102,7 @@ def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
         backend, backend_error = None, exc
     check_one = partial(check_sketch, config=config, backend=backend, native_factory=native_factory,
                         results_dir=results_dir, sketch_source=sketch_source, completed=completed,
-                        backend_error=backend_error)
+                        backend_error=backend_error, proof_completion=proof_completion)
 
     indexed = {}
     try:
@@ -139,6 +142,9 @@ def main(*, default_input: str = DEFAULT_INPUT, default_output: str = DEFAULT_OU
     parser.add_argument("--target-key")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--no-resume", action="store_true")
+    parser.add_argument("--proof-completion", action="store_true",
+                        help="Ask the LLM to complete proofs after native search timeouts")
+    parser.add_argument("--llm-config", help="Inference profile for optional proof completion")
     add_parallel_arguments(parser)
     if expected_source in {"hol-most-match", "hundred-theorems"}:
         parser.set_defaults(memory_per_worker_gb=12.0)
@@ -149,8 +155,10 @@ def main(*, default_input: str = DEFAULT_INPUT, default_output: str = DEFAULT_OU
         if args.sketch_source == "hol-light-proof":
             parser.error("direct mode requires --input with saved direct sketches")
         args.input = default_input
+    completion = (ProofCompletion(resolve_model_config(args.llm_config, default_effort="high"))
+                  if args.proof_completion else None)
     records = prove_sketches(
-        config=DspConfig.load(args.config), input_path=args.input, output_path=args.output,
+        proof_completion=completion, config=DspConfig.load(args.config), input_path=args.input, output_path=args.output,
         prove_output=args.prove_output, topic=args.topic, target_key=args.target_key,
         limit=args.limit, resume=not args.no_resume, results_dir=results_dir, expected_source=expected_source, sketch_source=args.sketch_source, **parallel_options(args))
     print(json.dumps({"targets": len({key(row) for row in records}),

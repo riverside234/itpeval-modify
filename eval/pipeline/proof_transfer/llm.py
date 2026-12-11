@@ -31,12 +31,13 @@ def _ensure_loaded() -> None:
 
 
 def call_draft_model(*, system_prompt: str, user_prompt: str,
-                     config: DraftModelConfig | None = None) -> str:
+                     config: DraftModelConfig | None = None, deadline: float | None = None) -> str:
     """Return visible text, with optional safe statistics on its metadata attribute."""
     cfg = config or DraftModelConfig()
     if cfg.backend == "api" or cfg.api_key_env:
         _ensure_loaded()
-    return generate_text(system_prompt=system_prompt,user_prompt=user_prompt,config=cfg)
+    options = {} if deadline is None else {"deadline": deadline}
+    return generate_text(system_prompt=system_prompt, user_prompt=user_prompt, config=cfg, **options)
 
 
 def async_draft_model(config: DraftModelConfig):

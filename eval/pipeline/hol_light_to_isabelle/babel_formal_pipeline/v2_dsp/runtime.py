@@ -45,7 +45,8 @@ def hash_file(path: Path) -> str:
 def adapter_hashes() -> dict:
     package = Path(__file__).resolve().parent
     paths = list(NATIVE_DIR.iterdir()) + [package / name for name in (
-        "runtime.py", "native_search.py", "checker.py", "input_contract.py", "import_cache.py", "acceptance.py")]
+        "runtime.py", "native_search.py", "checker.py", "input_contract.py", "import_cache.py", "acceptance.py",
+        "proof_completion.py")]
     paths += [package.parent / name for name in (
         "theory_context.py", "sanitize_isabelle.py", "isabelle_syntax.py", "prompt.py", "common.py")]
     return {path.name: hash_file(path) for path in paths if path.is_file()}
@@ -70,19 +71,25 @@ class DspConfig:
     hammer_timeout_s: float = 60
     preplay_timeout_s: float = 20
     target_timeout_s: float = 1200
+    reconstruction_timeout_s: float | None = 60
+    proof_completion_timeout_s: float = 300
 
     def __post_init__(self):
         if self.backend != "isabelle-native" or self.expected_isabelle_version != "Isabelle2026":
             raise ValueError("v2_dsp uses Isabelle2026; use v2_dsp_pisa for DSP/PISA/Isabelle2021")
         if isinstance(self.threads, bool) or not isinstance(self.threads, int) or self.threads < 1:
             raise ValueError("threads must be a positive integer")
-        for name in ("startup_timeout_s", "dependency_timeout_s", "context_step_timeout_s", "step_timeout_s", "hammer_timeout_s", "preplay_timeout_s",
-                     "target_timeout_s"):
+        millisecond_timeouts = ("context_step_timeout_s", "step_timeout_s", "hammer_timeout_s",
+                                "preplay_timeout_s", "reconstruction_timeout_s")
+        for name in (*millisecond_timeouts, "startup_timeout_s", "dependency_timeout_s",
+                     "target_timeout_s", "proof_completion_timeout_s"):
             value = getattr(self, name)
+            if name == "reconstruction_timeout_s" and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(name + " must be finite and positive")
             # Timeout.apply deliberately ignores values below one millisecond.
-            if name in {"context_step_timeout_s", "step_timeout_s", "hammer_timeout_s", "preplay_timeout_s"} and value < 0.001:
+            if name in millisecond_timeouts and value < 0.001:
                 raise ValueError(name + " must be at least 0.001 seconds (Isabelle timeout resolution)")
         for name in ("session_roots", "session_dependencies"):
             value = getattr(self, name)

@@ -8,7 +8,7 @@ import unittest
 import uuid
 
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import Checker
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import proof_cases
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import PreparedNative, proof_cases
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.runtime import DspConfig, NATIVE_DIR
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.native_search import NativeSearch
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.preflight import control_record, preflight
@@ -22,6 +22,75 @@ class NativeIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.config = DspConfig.load(os.environ["ITPEVAL_NATIVE_ISABELLE2026_CONFIG"])
         cls.backend = cls.config.metadata()
+
+    def test_explicit_completion_patches_local_scope_and_never_repairs_model_code(self):
+        config = replace(self.config, reconstruction_timeout_s=None, provers=("simp",))
+        native = NativeSearch(config)
+        checker = Checker(config)
+        sketch = ('proof -\n assume h: P\n have q: P\n sledgehammer\n'
+                  ' show P using q by assumption\nqed')
+        row = control_record(sketch, conclusion=r'P \<Longrightarrow> P')
+        site = {
+            "proof_before": 'proof -\n assume h: P\n have q: P\n',
+            "proof_after": '\n show P using q by assumption\nqed',
+        }
+        parent = native.infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+        native = PreparedNative(config, parent)
+
+        def complete(body, patch):
+            return native.request(row, body, directory=checker.directory("test-completion-"),
+                                  action="complete", heuristics=(), completion_site=patch,
+                                  deadline=time.monotonic() + config.target_timeout_s)
+
+        result = complete("using h by assumption", site)
+        self.assertTrue(result["success"], result["error"])
+        self.assertTrue(result["target_closed"])
+        self.assertIn("show P using q by assumption", result["isabelle_proof"])
+        self.assertNotIn("sledgehammer", result["isabelle_proof"])
+        self.assertTrue(complete("by assumption", None)["success"])
+        invalid = complete("by (rule FalseE)", site)
+        self.assertFalse(invalid["success"])
+        self.assertFalse(any(step["mode"] == "hammer" for step in invalid["step_results"]))
+
+    def test_local_completion_captures_only_a_later_unsolved_gap(self):
+        config = replace(self.config, provers=("simp",))
+        native = NativeSearch(config)
+        prefix = "proof -\n assume h: P\n have q: P\n "
+        suffix = "\n have later: False using q\n sledgehammer\n show P using h by assumption\nqed"
+        row = control_record(prefix + "sledgehammer" + suffix, conclusion=r"P \<Longrightarrow> P")
+        site = {"proof_before": prefix, "proof_after": suffix, "line": "4", "command": "sledgehammer"}
+        result = native.request(
+            row, "using h by assumption", directory=Checker(config).directory("test-suffix-"),
+            action="complete", heuristics=(), capture_completion_site=True, completion_site=site,
+            deadline=time.monotonic() + config.target_timeout_s)
+        self.assertFalse(result["success"])
+        self.assertFalse(result["target_closed"])
+        later = result["completion_site"]
+        self.assertEqual("6", later["line"])
+        self.assertIn("using h by assumption", later["proof_before"])
+        self.assertIn("have later: False using q", later["proof_before"])
+        self.assertNotIn("sledgehammer", later["proof_before"])
+        self.assertTrue(any("False" in goal for goal in later["goals"]))
+        self.assertIn("show P using h by assumption", later["proof_after"])
+
+    def test_native_snapshot_is_taken_before_the_failed_gap(self):
+        config = replace(self.config, provers=("simp",))
+        native = NativeSearch(config)
+        sketch = ('proof -\n assume h: P\n have q: False using h\n sledgehammer\n'
+                  ' show P using h by assumption\nqed')
+        row = control_record(sketch, conclusion=r'P \<Longrightarrow> P')
+        result = native.request(row, sketch, directory=Checker(config).directory("test-snapshot-"),
+                                action="search", heuristics=(), capture_completion_site=True,
+                                deadline=time.monotonic() + config.target_timeout_s)
+        self.assertFalse(result["success"])
+        site = result["completion_site"]
+        self.assertEqual("4", site["line"])
+        self.assertIn("have q: False using h", site["proof_before"])
+        self.assertIn("show P using h by assumption", site["proof_after"])
+        self.assertIn("sledgehammer", site["command"])
+        self.assertTrue(any("False" in goal for goal in site["goals"]))
+        self.assertTrue(site["assumptions"])
+        self.assertTrue(site["chained_facts"])
 
     def test_failed_terminal_method_recovers_existential_from_saved_state(self):
         row = control_record('by (intro impI, rule exI[where x="0"], simp)',

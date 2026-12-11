@@ -108,10 +108,14 @@ fun recoverable_terminal_error message =
      "Failed to finish proof"];
 fun attr attrs name =
   (case AList.lookup (op =) attrs name of SOME s => s | NONE => fail "protocol_error" ("missing " ^ name));
-fun child nodes name =
+fun optional_child nodes name =
   (case filter (fn XML.Elem ((n, _), _) => n = name | _ => false) nodes of
-    [XML.Elem (_, body)] => body
-  | _ => fail "protocol_error" ("missing or repeated field " ^ name));
+    [] => NONE
+  | [XML.Elem (_, body)] => SOME body
+  | _ => fail "protocol_error" ("repeated field " ^ name));
+fun child nodes name =
+  (case optional_child nodes name of SOME body => body
+  | NONE => fail "protocol_error" ("missing field " ^ name));
 fun value nodes name = XML.content_of (child nodes name);
 fun values nodes name = map (fn XML.Elem (("item", _), body) => XML.content_of body
   | _ => fail "protocol_error" "bad item") (child nodes name);
@@ -173,6 +177,25 @@ fun inspect_fact ctxt forbidden requested =
                      else row "resolved" name scope propositions end))
   end;
 
+(* The patch boundary is a native outer-syntax span. Report the original
+   obligation, even if normalization or partial reconstruction changed the
+   subgoal later passed to Sledgehammer. *)
+fun completion_site state before_text span after_text =
+  let
+    val {context, facts, goal} = Proof.goal (Toplevel.proof_of state);
+    val ctxt = Config.put Printer.show_types true context;
+    val line = the_default 1 (get_first (fn tok =>
+      if Token.is_proper tok then Position.line_of (Token.pos_of tok) else NONE) span);
+    fun items name render values = elem name [] (map (text "item" o render) values);
+  in
+    elem "completion_site" []
+      [text "line" (string_of_int line), text "command" (source_text span),
+       text "proof_before" before_text, text "proof_after" after_text,
+       items "goals" (Syntax.string_of_term ctxt) (take 8 (Thm.prems_of goal)),
+       items "assumptions" (Thm.string_of_thm ctxt) (take 24 (rev (Assumption.all_prems_of ctxt))),
+       items "chained_facts" (Thm.string_of_thm ctxt) (take 24 facts)]
+  end;
+
 fun run driver_theory request_file result_file =
   let
     val (attrs, nodes) =
@@ -184,7 +207,15 @@ fun run driver_theory request_file result_file =
     val id = attr attrs "request_id";
     val digest = attr attrs "input_sha256";
     val action = attr attrs "action";
-    val _ = if member (op =) ["context", "search", "inspect_facts"] action then () else fail "protocol_error" "bad action";
+    val _ = if member (op =) ["context", "search", "inspect_facts", "complete"] action
+            then () else fail "protocol_error" "bad action";
+    (* Only search_steps on the suffix can emit a new site during completion.
+       It runs after closes_obligation has accepted the local patch. *)
+    val capture_site =
+      (action = "search" orelse
+       (action = "complete" andalso is_some (optional_child nodes "completion_prefix"))) andalso
+      Option.map XML.content_of (optional_child nodes "capture_completion_site") = SOME "true";
+    val failed_site = Unsynchronized.ref (NONE: XML.tree option);
     val attempts = Unsynchronized.ref ([]: XML.tree list);
     val inspected = Unsynchronized.ref ([]: XML.tree list);
     val settings = Unsynchronized.ref ([]: (string * string) list);
@@ -197,14 +228,20 @@ fun run driver_theory request_file result_file =
     val whole_budget = number nodes "remaining_s";
     val step_budget = number nodes "step_timeout_s";
     val context_budget = number nodes "context_step_timeout_s";
-    (* Leave room for bounded normalization, search, preplay and reconstruction
-       instead of spending the remaining target budget on optional heuristics. *)
-    val hammer_reserve = number nodes "hammer_timeout_s" +
-      number nodes "preplay_timeout_s" + 2.0 * step_budget;
+    val reconstruction_limit =
+      (case optional_child nodes "reconstruction_timeout_s" of
+        NONE => SOME step_budget
+      | SOME [] => NONE
+      | SOME _ => SOME (number nodes "reconstruction_timeout_s"));
+    (* Leave room for normalization, search, preplay and a reconstruction. *)
+    val hammer_reserve = number nodes "hammer_timeout_s" + number nodes "preplay_timeout_s" +
+      step_budget + the_default step_budget reconstruction_limit;
     val last_error = Unsynchronized.ref "";
     val heuristic_spent = Unsynchronized.ref 0.0;
     fun heuristic_remaining () = Real.max (0.0, 2.0 * step_budget - !heuristic_spent);
     fun remaining () = whole_budget - Time.toReal (Timer.checkRealTimer timer);
+    fun reconstruction_budget () =
+      (case reconstruction_limit of NONE => remaining () | SOME limit => limit);
     fun bounded seconds f arg =
       let val budget = Real.min (seconds, remaining ())
       in if budget <= 0.0 then fail "timeout" "whole-target deadline exceeded"
@@ -244,6 +281,9 @@ fun run driver_theory request_file result_file =
         val timeout_attrs = (case result of
             Exn.Exn (Candidate_Timeout _) => [("timeout_scope", "candidate")]
           | Exn.Exn (Terminal_Timeout _) => [("timeout_scope", "terminal_method")]
+          | Exn.Exn DSP_Sledgehammer.Hammer_Timeout => [("timeout_scope", "hammer")]
+          | Exn.Exn (Timeout.TIMEOUT _) => [("timeout_scope", "operation")]
+          | Exn.Exn (Failure ("timeout", _)) => [("timeout_scope", "target")]
           | _ => []);
         val _ = last_error := error_message;
         val _ = record_attempt mode command line source_state started success error_message timeout_attrs;
@@ -266,6 +306,9 @@ fun run driver_theory request_file result_file =
         val run_command =
           if mode = "search" andalso Toplevel.name_of tr = "by" andalso Toplevel.is_proof state
           then terminal_timeout remaining step_budget
+          else if mode = "completion" andalso
+             member (op =) ["by", "apply", "apply_end", "proof", "qed", "done"] (Toplevel.name_of tr)
+          then bounded (reconstruction_budget ())
           else bounded (if mode = "context" then context_budget else step_budget);
       in
         (case attempt mode command line
@@ -288,7 +331,9 @@ fun run driver_theory request_file result_file =
                 val tr = transition st span;
                 val _ = check_reconstruction_transition tr;
               in ensure_real (Toplevel.command_exception tr st) end;
-            val budget = if mode = "heuristic" then Real.min (step_budget, heuristic_remaining ()) else step_budget;
+            val budget =
+              if mode = "heuristic" then Real.min (step_budget, heuristic_remaining ())
+              else if mode = "reconstruction" then reconstruction_budget () else step_budget;
             val next = candidate_timeout remaining budget
               (fn () => fold step (spans saved proof) saved) ();
             (* Only the fixed normalization below may retain a changed goal with
@@ -424,6 +469,41 @@ fun run driver_theory request_file result_file =
               repair "method_timeout" false
           | Exn.Exn exn => Exn.reraise exn)
         end;
+    fun search_steps [] result = result
+      | search_steps (span :: rest) (result as (state, chunks)) =
+          (case Exn.capture (proof_step span) result of
+            Exn.Res next => search_steps rest next
+          | Exn.Exn exn =>
+              let
+                val eligible = (case exn of
+                    Failure ("timeout", _) => true
+                  | Failure ("missing_reconstruction", _) => true
+                  | _ => false);
+                val _ = if capture_site andalso eligible andalso Toplevel.is_proof state then
+                    failed_site := try (fn () => completion_site state (implode chunks) span
+                      (implode (map source_text rest))) ()
+                  else ();
+              in Exn.reraise exn end);
+    fun explicit_proof state source =
+      let
+        fun step span current =
+          if check_proof_span span then fail "rejected_proof" "completion cannot invoke Sledgehammer"
+          else ensure_real (execute "completion" current span);
+      in fold step (spans state source) state end;
+    fun complete opened source =
+      (case optional_child nodes "completion_prefix" of
+        NONE => (explicit_proof opened source, [source])
+      | SOME prefix =>
+          let
+            val before_text = XML.content_of prefix;
+            val saved = explicit_proof opened before_text;
+            val _ = if Toplevel.is_proof saved then ()
+                    else fail "incomplete_proof" "completion prefix does not leave an open obligation";
+            val next = explicit_proof saved source;
+            val _ = if closes_obligation saved next then ()
+                    else fail "incomplete_obligation" "completion did not close the selected obligation";
+            val suffix = value nodes "completion_suffix";
+          in search_steps (spans next suffix) (next, [before_text ^ "\n", source ^ "\n"]) end);
     fun work () =
       let
         val prefix = value nodes "prefix";
@@ -467,7 +547,9 @@ fun run driver_theory request_file result_file =
           let
             val _ = stage := "sketch_step_failure";
             val source = value nodes "sketch";
-            val (finished, chunks) = fold proof_step (spans opened source) (opened, []);
+            val (finished, chunks) =
+              if action = "complete" then complete opened source
+              else search_steps (spans opened source) (opened, []);
             val _ = if Toplevel.is_proof finished orelse Toplevel.is_skipped finished then
                       fail "incomplete_proof" "selected target did not finish its own proof" else ();
             val _ = reconstructed := implode chunks;
@@ -493,7 +575,7 @@ fun run driver_theory request_file result_file =
        elem "attempts" [] (rev (!attempts)),
        elem "settings" [] (map (fn (name, value) => elem "param" [("name", name)] [XML.Text value]) (!settings))] @ (if action = "inspect_facts" then
         [elem "facts" [("schema", "dsp_native_fact_inspection_v1"), ("boundary", "before_oracle")] (!inspected)]
-        else []));
+        else []) @ the_list (!failed_site));
     val _ = File.write (Path.explode result_file) (XML.string_of result);
   in () end;
 
