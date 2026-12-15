@@ -30,6 +30,8 @@ class RuntimeTests(unittest.TestCase):
         config = self.load({"isabelle_home": str(self.path)})
         self.assertEqual("Isabelle2026", config.expected_isabelle_version)
         self.assertEqual("isabelle-native", config.backend)
+        self.assertTrue(config.feedback_repair_enabled)
+        self.assertFalse(self.load({"feedback_repair_enabled": False}).feedback_repair_enabled)
         with self.assertRaises(ValueError):
             self.load({"isabelle_home": str(self.path.parent.parent.parent.parent.parent.parent)})
 
@@ -39,7 +41,7 @@ class RuntimeTests(unittest.TestCase):
                 self.load(data)
 
     def test_invalid_limits_provers_and_unknown_fields(self):
-        for data in ({"step_timeout_s": 0}, {"threads": True}, {"threads": 0},
+        for data in ({"feedback_repair_enabled": "false"}, {"step_timeout_s": 0}, {"threads": True}, {"threads": 0},
                      {"provers": []}, {"provers": "e"}, {"session_dependencies": ["bad;session"]},
                      {"step_timeout_s": float("inf")}, {"bogus": 1}):
             with self.subTest(data=data), self.assertRaises(ValueError):

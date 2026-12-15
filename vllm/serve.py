@@ -16,6 +16,10 @@ import sys
 from settings import ROOT, cache_environment, read_config, repo_path, verify_checkpoint
 
 
+def reasoning_parser(config):
+    return "qwen4" if config["model"].startswith("Qwen/Qwen4-") else "qwen3"
+
+
 def command(config: dict) -> list[str]:
     result = [
         sys.executable,"-m","vllm.entrypoints.cli.main","serve",
@@ -25,8 +29,11 @@ def command(config: dict) -> list[str]:
         "--dtype",config["dtype"],"--tensor-parallel-size",str(config["tensor_parallel_size"]),
         "--max-model-len",str(config["max_model_len"]),"--max-num-seqs",str(config["max_num_seqs"]),
         "--gpu-memory-utilization",str(config["gpu_memory_utilization"]),
-        "--reasoning-parser","qwen3","--language-model-only","--generation-config","vllm",
+        "--reasoning-parser",reasoning_parser(config),"--language-model-only","--generation-config","vllm",
     ]
+    if reasoning_parser(config) == "qwen4":
+        # The pinned Qwen4 checkpoint ships its own tokenizer implementation.
+        result.append("--trust-remote-code")
     if config["quantization"]:
         result.extend(["--quantization",config["quantization"]])
     return result
@@ -44,6 +51,15 @@ def preflight(config: dict) -> dict:
         raise ValueError("the vLLM server requires Python 3.12; run conda activate vllm")
     versions = {name:packages.version(name) for name in config["expected_versions"]}
     for name,expected in config["expected_versions"].items():
+        # Qwen4 builds include nightly wheels. Record the exact runtime and
+        # package freeze in the manifest used by the inference cache.
+        if reasoning_parser(config) == "qwen4":
+            if expected == "*" and name != "vllm":
+                continue
+            if expected.startswith(">=") and name == "vllm":
+                from packaging.version import Version
+                if Version(versions[name]) >= Version(expected[2:]):
+                    continue
         if versions[name]!=expected:
             raise ValueError(f"{name} must be {expected}, found {versions[name]}")
     checkpoint = verify_checkpoint(config)
@@ -70,7 +86,7 @@ def preflight(config: dict) -> dict:
         "base_url":f'http://{config["host"]}:{config["port"]}/v1',
         "settings":{**{name:config[name] for name in (
             "dtype","quantization","tensor_parallel_size","max_model_len","max_num_seqs","gpu_memory_utilization")},
-            "reasoning_parser":"qwen3","language_model_only":True,"generation_config":"vllm",
+            "reasoning_parser":reasoning_parser(config),"language_model_only":True,"generation_config":"vllm",
             "cuda_visible_devices":os.environ.get("CUDA_VISIBLE_DEVICES")},
     }
 

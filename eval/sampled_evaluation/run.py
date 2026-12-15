@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import json
 from pathlib import Path
 import random
@@ -14,7 +13,10 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import (
     LAB_REPO_ROOT, fingerprint, key, read_jsonl, repo_path, require_source, validate_layout, write_jsonl,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.extract_hol_light import extract_records as extract_babel
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import replace_file, write_bytes, write_json
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import replace_file, write_json
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.completion_config import (
+    DEFAULT_PROFILE, add_completion_arguments, resolve_completion,
+)
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.parallel import (
     MAX_WORKERS, add_parallel_arguments, parallel_options,
@@ -30,6 +32,8 @@ from eval.pipeline.proof_transfer.llm import resolve_model_config
 
 from .export_theories import export_theories
 from .failure_report import write_failure_report
+from .reuse import SampleCache, sibling_samples
+from .summary_report import write_report
 
 EXTRACT = {
     "babel-formal": extract_babel,
@@ -63,9 +67,22 @@ def load_sample(run, *, dataset, count, seed):
     population = {key(row): row for row in extracted}
     if count > len(population):
         raise ValueError(f"requested {count} distinct targets, but {dataset} has {len(population)} extracted targets")
-    selected = random.Random(seed).sample(sorted(population), count)
-    records = [population[identity] for identity in selected]
-    sample = {**spec, "population": len(population), "records_sha256": fingerprint(records)}
+    # Request a fixed permutation. random.sample(population, k) can change
+    # algorithms when k increases, so two different counts need not nest.
+    order = random.Random(seed).sample(sorted(population), len(population))
+    parent = None
+    for other, size in sibling_samples(run, dataset, seed):
+        # Preserve a frozen legacy cohort even if it used the old sampler.
+        previous, saved = load_sample(other, dataset=dataset, count=size, seed=seed)
+        prefix = list(map(key, previous))
+        if saved["population"] == len(population) and all(item in population for item in prefix):
+            seen = set(prefix)
+            order = prefix + [item for item in order if item not in seen]
+            parent = other.name
+            break
+    records = [population[identity] for identity in order[:count]]
+    sample = {**spec, "population": len(population), "records_sha256": fingerprint(records),
+              "sampling": "nested_v1", "parent_sample": parent}
     temporary = write_jsonl(inputs.with_suffix(".jsonl.tmp"), records)
     replace_file(temporary, inputs)
     write_json(manifest, sample)
@@ -79,52 +96,6 @@ def native_config_path(dataset):
     return local if repo_path(local).is_file() else CONFIGS / "v2_dsp_2026.example.json"
 
 
-def write_report(path, *, sample, arm, output, duration, summary=None, outcomes=(), llm=None,
-                 workers, concurrency, error=None):
-    lines = ["# Sampled HOL Light to Isabelle evaluation", "",
-             f"- Dataset **{sample['dataset']}** in **{arm}** mode with seed **{sample['seed']}**",
-             f"- Sample size **{sample['count']}** of {sample['population']} extracted targets",
-             f"- Elapsed time {duration:.1f} s"]
-    if error is not None:
-        lines.append(f"- Run stopped before a complete evaluation. {error}")
-    if summary is not None and summary["inspect_only"]:
-        lines.append(f"- Offline inspection prepared {sample['count'] - summary['blocked_targets']} targets")
-        failures = summary["selection_failures"]
-    elif summary is not None:
-        verified = sum(row["verified"] for row in outcomes)
-        lines += [
-            f"- Verified **{verified}/{sample['count']} ({verified / sample['count']:.1%})**",
-            f"- Schedule **{summary['schedule']}** with a shared limit of {workers} workers",
-            f"- Model `{llm.model}` with up to {concurrency} concurrent Sketch requests",
-            f"- Isabelle context worker limit {summary['context_parallelism']['workers']}",
-        ]
-        if "proof_parallelism" in summary:
-            lines.append(f"- Isabelle proof worker limit {summary['proof_parallelism']['workers']}")
-        completion = summary.get("proof_completion")
-        if completion is not None:
-            rescued = completion["verified"]
-            lines.append(f"- Verified by native search **{verified - rescued}/{sample['count']}**")
-            lines.append(f"- LLM completion verified **{rescued}/{completion['attempted']}** attempted timeouts")
-            for trigger, counts in sorted(completion["by_trigger"].items()):
-                lines.append(f"  - `{trigger}` {counts['verified']}/{counts['attempted']} verified")
-        usage = [(row.get("input_tokens"), row.get("output_tokens")) for row in outcomes]
-        if any(in_tokens is not None or out_tokens is not None for in_tokens, out_tokens in usage):
-            input_tokens = sum(value or 0 for value, _ in usage)
-            output_tokens = sum(value or 0 for _, value in usage)
-            lines.append(f"- Sketch generation reported {input_tokens:,} input tokens and {output_tokens:,} output tokens")
-        failures = Counter(row.get("failure_category") or "unspecified" for row in outcomes if not row["verified"])
-    else:
-        failures = {}
-    if summary is not None:
-        lines.append(f"- Source helper proofs {summary['source_helpers']} across {summary['targets_with_source_helpers']} targets")
-    if failures:
-        lines += ["", "| Failure category | Targets |", "|---|---:|"]
-        lines.extend(f"| {category} | {number} |" for category, number in sorted(failures.items()))
-    lines += ["", f"[Failure summary](failure/{path.name})", "",
-              f"Run artifacts under `{output.relative_to(repo_path('.')).as_posix()}`."]
-    write_bytes(path, ("\n".join(lines) + "\n").encode("utf-8"))
-
-
 def run(args):
     validate_layout(args.expected_root)
     started = time.monotonic()
@@ -136,25 +107,35 @@ def run(args):
     output = repo_path(run_dir / arm)
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
+    if use_completion and args.completion_llm_config != "sketch":
+        profile = args.completion_llm_config
+        name = "qwen4-xhigh"
+        if profile and repo_path(profile) != repo_path(DEFAULT_PROFILE):
+            name = fingerprint(json.loads(repo_path(profile).read_text(encoding="utf-8")))[:10]
+        proof_output = output / f"proof-completion-{name}"
     suffix = "-inspection" if args.inspect_only else ("-staged" if args.staged else "")
     if use_completion:
-        suffix += "-proof-completion"
+        suffix += "-" + proof_output.name
     summary_path = repo_path(REPORTS / f"{args.dataset}-{run_dir.name}-{arm}{suffix}.md")
     sketch_limit = min(args.sketch_concurrency, args.workers)
     print(f"Sampling {args.count} {args.dataset} targets with seed {seed} in {run_dir}", flush=True)
     records, sample = load_sample(run_dir, dataset=args.dataset, count=args.count, seed=seed)
 
     summary, outcomes, llm, error, status = None, [], None, None, 0
+    completion = cache = None
     try:
         if args.inspect_only:
             native = None
         else:
             native = DspConfig.load(args.config or native_config_path(args.dataset))
             llm = resolve_model_config(args.llm_config, default_effort="high")
+            completion = resolve_completion(args, llm)
+            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume)
         summary = run_experiment(records, output=output, arm=arm, helper_config=helper, dataset_root=DATASET_ROOT,
                                  inspect_only=args.inspect_only, native_config=native, llm=llm,
                                  parallel=parallel_options(args), sketch_concurrency=sketch_limit,
-                                 overlap=not args.staged, resume=not args.no_resume, proof_completion=use_completion)
+                                 overlap=not args.staged, resume=not args.no_resume, proof_completion=use_completion,
+                                 completion=completion, sample_cache=cache)
         if args.inspect_only:
             status = int(summary["blocked_targets"] > 0)
         else:
@@ -166,6 +147,9 @@ def run(args):
     except (ImportError, OSError, ValueError, RuntimeError) as exc:
         description = str(exc).partition("\n")[0][:500]
         status, error = 1, f"{type(exc).__name__}. {description}"
+    if error and summary_path.exists():
+        # A failed invocation must not replace an earlier completed report.
+        summary_path = summary_path.with_name(summary_path.stem + "-stopped.md")
     failure_path = repo_path(summary_path.parent / "failure" / summary_path.name)
     write_failure_report(failure_path, output=proof_output, total=len(records), outcomes=outcomes,
                          inspect_only=args.inspect_only, error=error)
@@ -195,9 +179,8 @@ def main():
     parser.add_argument("--config", help="Native Isabelle2026 JSON config")
     parser.add_argument("--llm-config", default="eval/configs/inference/api.example.json", help="Sketch inference profile")
     parser.add_argument("--helper-config", help="Mode B selection settings JSON")
-    parser.add_argument("--sketch-concurrency", type=int, default=8, help="Maximum in-flight requests per LLM phase")
-    parser.add_argument("--proof-completion", action="store_true",
-                        help="Use the Sketch model to complete proofs after native search timeouts")
+    parser.add_argument("--sketch-concurrency", type=int, default=8, help="Maximum in-flight Sketch requests")
+    add_completion_arguments(parser)
     parser.add_argument("--staged", action="store_true", help="Finish all Sketch requests before Isabelle proof checking")
     parser.add_argument("--no-resume", action="store_true", help="Regenerate Sketches and recheck proofs for the saved sample")
     parser.add_argument("--inspect-only", action="store_true", help="Sample and inspect references offline")
@@ -209,6 +192,10 @@ def main():
         parser.error("--count must be positive and --seed must be nonnegative")
     if not 1 <= args.workers <= MAX_WORKERS:
         parser.error(f"--workers must be between 1 and {MAX_WORKERS}")
+    if args.completion_concurrency is not None and args.completion_concurrency < 1:
+        parser.error("--completion-concurrency must be positive")
+    if not args.proof_completion and (args.completion_llm_config or args.completion_concurrency):
+        parser.error("completion settings require --proof-completion")
     if args.sketch_concurrency < 1:
         parser.error("--sketch-concurrency must be positive")
     if args.inspect_only and args.export_theories:

@@ -70,30 +70,44 @@ Set `reconstruction_timeout_s` to a positive number for a different limit, or to
 JSON `null` to let it use the remaining `target_timeout_s` budget. The Hammer,
 preplay, and ordinary Isar step budgets are configured separately.
 
-Add `--proof-completion` on the dataset DSP runner, the context helper workflow,
-or the sampled evaluator to use the Sketch model for completion. On the
-standalone `v2_dsp.prove` command, `--proof-completion --llm-config PATH` selects
-the inference profile for saved Sketches. The flag is off by default.
+Proof completion is off by default. Add `--proof-completion` to the DSP
+runner, context workflow, sampled evaluator or standalone Prove to use
+[local Qwen4 xhigh](../../../../../vllm/README.md#local-qwen4-proof-completion).
+Set `--completion-llm-config PATH` to select a different profile, or
+`--completion-llm-config sketch` to share the Sketch model in a joint run.
+Standalone Prove accepts `--llm-config PATH` as an alias. The
+`--completion-concurrency` option sets a separate request limit.
 
 After a recorded Hammer or reconstruction timeout, Isabelle reports the exact
 source command, checked prefix, subgoals, and local facts when available.
-The LLM gets one local attempt per distinct timed-out obligation. Isabelle
-must close that obligation before searching the remaining Sketch. If a later
-obligation times out, the next job rechecks the accumulated proof prefix,
-including all successful patches, and asks the model to fill only the new gap.
-If local repair fails or the worker cannot provide a usable state, the model
-can still attempt one full proof within the remaining budget.
+The model gets one local attempt for each distinct timed-out obligation.
+If Isabelle rejects that fragment, Feedback Repair sends the rejected code,
+the diagnostic, and any available command, goals, assumptions and chained
+facts to the same model once. A fragment rejected by the syntax validator
+gets its validator error instead. The retry replaces the entire fragment
+at the original boundary. The inner failure state is diagnostic only.
+API failures, worker failures and errors outside the patch skip this retry.
 
-In `proof_completion.attempts`, `local_closed` records progress to the next
-Sketch line. Only closure of the entire theorem and its scopes earns `verified`.
-The report keeps the initial failure. On failure, `failed_obligation` points
-to the last unresolved native obligation.
+When a patch closes its obligation, Isabelle continues through the remaining
+Sketch. A later timeout starts a new local attempt using the checked prefix,
+including previous successful repairs. If local completion fails or there
+is no usable site, the model can still attempt one full proof. Set
+`feedback_repair_enabled` to `false` in the native JSON config to run
+the previous local and full completion policy. Its default is `true` and
+it takes effect only with `--proof-completion`.
 
-Set `proof_completion_timeout_s` to control the separate budget for model calls
-and Isabelle checking after the native run fails. It defaults to 300 seconds
-per Sketch. Each local attempt can use at most half the original budget
-and all attempts share the same deadline. Advancing to a later obligation
-does not reset the timer.
+In `proof_completion.attempts` the scopes are `local`, `feedback_repair` and
+`full`. A `local_closed` result means the worker reached another gap.
+Only closure of the entire theorem and its scopes earns `verified`.
+The initial failure and last unresolved native obligation are recorded
+separately. A feedback command line is relative to the rejected fragment,
+while `sketch_line` refers to the original Sketch.
+
+`proof_completion_timeout_s` defaults to 300 seconds per Sketch for all
+fallback model calls and Isabelle checks combined. Each initial local
+attempt can use up to half the original budget. A feedback retry can use
+up to half the remaining time. Full completion can use the rest.
+Advancing to a later obligation does not reset the timer.
 
 ## Lab setup
 

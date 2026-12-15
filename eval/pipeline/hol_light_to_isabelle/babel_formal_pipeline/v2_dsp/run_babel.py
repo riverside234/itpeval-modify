@@ -12,7 +12,7 @@ from .export_dsp import export_inputs, export_record
 from .generate_sketch import generate_sketches
 from .input_contract import MODES, cli_mode, envelope, load_inputs, output_path, validate_artifacts
 from .preflight import preflight
-from .proof_completion import ProofCompletion
+from .completion_config import add_completion_arguments, resolve_completion
 from .prove import prove_sketches
 from .runtime import DspConfig
 from .parallel import add_parallel_arguments, parallel_options, plan_parallel, gate_records
@@ -39,8 +39,7 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
     parser.add_argument("--skip-sketch", action="store_true")
-    parser.add_argument("--proof-completion", action="store_true",
-                        help="Use the Sketch model to complete proofs after native search timeouts")
+    add_completion_arguments(parser)
     parser.add_argument("--dry-run", action="store_true")
     add_parallel_arguments(parser)
     if expected_source in {"hol-most-match", "hundred-theorems"}:
@@ -62,6 +61,10 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
     llm = resolve_model_config(args.sketch_llm_config, model=args.sketch_model,
         reasoning_effort=args.sketch_reasoning_effort, max_output_tokens=args.max_output_tokens,
         default_effort="high", dry_run=args.dry_run)
+    try:
+        completion = resolve_completion(args, llm, dry_run=args.dry_run)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     for attr, filename in (("dsp_output", "inputs.jsonl"), ("sketch_output", "sketches.jsonl"),
                            ("prove_output", "prove.jsonl"), ("output", "verified.jsonl")):
         setattr(args, attr, output_path(getattr(args, attr), results_dir=results_dir,
@@ -74,6 +77,7 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
     if args.dry_run:
         prompt = builder(export_record(expected[0], expected_source=expected_source, sketch_source=mode))
         print(json.dumps({**envelope(mode), "selected_records": len(expected), "samples": args.samples,
+            "completion": completion.metadata() if completion else None,
             "llm_config": llm.to_metadata(), "prompt_version": prompt.version,
             "outputs": {name: getattr(args, name) for name in ("dsp_output", "sketch_output", "prove_output", "output")},
             "system_prompt": prompt.system_prompt, "user_prompt": prompt.user_prompt}, indent=2))
@@ -133,7 +137,6 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
     proof_input = args.sketch_output
     if not repo_path(proof_input).is_file():
         parser.error("requested saved Sketch artifact does not exist")
-    completion = ProofCompletion(llm) if args.proof_completion else None
     results = prove_sketches(config=config, input_path=proof_input, output_path=args.output,
         proof_completion=completion,
         prove_output=args.prove_output, **filters,

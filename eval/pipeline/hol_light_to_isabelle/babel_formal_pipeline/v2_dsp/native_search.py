@@ -240,10 +240,13 @@ def read_result(path: Path, request: dict, *, returncode: int) -> dict:
     if request["action"] == "inspect_facts":
         required.add("facts")
     site = root.find("completion_site")
-    can_capture = request["action"] == "search" or (
-        request["action"] == "complete" and "completion_prefix" in request and "completion_suffix" in request)
-    if site is not None and can_capture and request.get("capture_completion_site") == "true":
-        required.add("completion_site")
+    feedback = root.find("completion_feedback")
+    local = request["action"] == "complete" and "completion_prefix" in request and "completion_suffix" in request
+    if request.get("capture_completion_site") == "true":
+        if site is not None and (request["action"] == "search" or local):
+            required.add("completion_site")
+        if feedback is not None and local and site is None:
+            required.add("completion_feedback")
     if set(child.tag for child in root) != required or any(len(root.findall(name)) != 1 for name in required):
         raise NativeFailure("protocol_error", "missing, repeated or unknown result fields")
     # The worker tokenizes each remaining suffix from line one. Only its
@@ -269,15 +272,23 @@ def read_result(path: Path, request: dict, *, returncode: int) -> dict:
               "step_results": rows,
               "prover_settings": {item.get("name"): item.text or "" for item in root.findall("settings/param")},
               "result_path": str(path), "request_id": request["request_id"]}
-    if site is not None:
+    if site is not None or feedback is not None:
         if result["success"] or result["target_closed"]:
-            raise NativeFailure("protocol_error", "completion site requires a failed proof")
-        result["completion_site"] = {
-            "line": original_line(site.findtext("line", "")),
-            **{name: site.findtext(name, "") for name in ("proof_before", "proof_after", "command")},
-            **{name: [item.text or "" for item in site.findall(f"{name}/item")]
+            raise NativeFailure("protocol_error", "completion diagnostics require a failed proof")
+        node = site if site is not None else feedback
+        line = node.findtext("line", "")
+        # Fragment lines refer to model code. Only suffix lines need an offset.
+        snapshot = {
+            "line": original_line(line) if site is not None else line,
+            "command": node.findtext("command", ""),
+            **{name: [item.text or "" for item in node.findall(f"{name}/item")]
                for name in ("goals", "assumptions", "chained_facts")},
         }
+        if site is not None:
+            snapshot.update({name: site.findtext(name, "") for name in ("proof_before", "proof_after")})
+            result["completion_site"] = snapshot
+        elif returncode == 0:
+            result["completion_feedback"] = snapshot
     if request["action"] == "inspect_facts":
         if result["target_closed"] or result["isabelle_proof"]:
             raise NativeFailure("protocol_error", "fact inspection must leave the target open")

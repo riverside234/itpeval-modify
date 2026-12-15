@@ -40,6 +40,19 @@ class ServerToolTests(unittest.TestCase):
         self.assertEqual("qwen3",command[command.index("--reasoning-parser")+1])
         self.assertEqual("vllm",command[command.index("--generation-config")+1])
 
+    def test_qwen4_profile_matches_dedicated_server(self):
+        from eval.pipeline.inference.config import resolve_config
+        from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.completion_config import DEFAULT_PROFILE
+        config = self.settings.read_config("vllm/server.qwen4.example.json")
+        llm = resolve_config(DEFAULT_PROFILE, dry_run=True)
+        command = self.serve.command(config)
+        self.assertEqual("qwen4", command[command.index("--reasoning-parser") + 1])
+        self.assertEqual(config["model"], llm.model)
+        self.assertEqual(config["revision"], llm.model_revision)
+        self.assertEqual(config["manifest"], llm.server_manifest)
+        self.assertEqual(f"http://127.0.0.1:{config['port']}/v1", llm.base_url)
+        self.assertEqual("xhigh", llm.template_kwargs()["reasoning_effort"])
+
     def test_server_dry_run_and_help_need_no_server_dependencies(self):
         result = subprocess.run([sys.executable,"-B","vllm/serve.py","--dry-run"],
                                 capture_output=True,text=True,check=True,timeout=30)

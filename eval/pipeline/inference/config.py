@@ -110,7 +110,10 @@ class InferenceConfig:
                 raise ValueError("vllm requires base_url")
             if self.enable_thinking is None:
                 raise ValueError("vllm requires explicit enable_thinking")
-            if self.enable_thinking and self.reasoning_effort not in {"low","medium","xhigh"}:
+            if self.model.startswith("Qwen/Qwen4-"):
+                if self.enable_thinking and self.reasoning_effort not in {"low", "high", "xhigh"}:
+                    raise ValueError("Qwen4 thinking effort must be low, high, or xhigh")
+            elif self.enable_thinking and self.reasoning_effort not in {"low","medium","xhigh"}:
                 raise ValueError("Qwen thinking effort must be low, medium, or xhigh; GPT high is not supported")
             if not self.enable_thinking and self.reasoning_effort is not None:
                 raise ValueError("disable thinking with reasoning_effort=null")
@@ -169,6 +172,8 @@ class InferenceConfig:
             raise ValueError("server manifest base_url mismatch")
         if not isinstance(identity["settings"],dict) or not isinstance(identity["versions"],dict):
             raise ValueError("incomplete server manifest")
+        if self.model.startswith("Qwen/Qwen4-") and identity["settings"].get("reasoning_parser") != "qwen4":
+            raise ValueError("Qwen4 requires a server manifest with the qwen4 reasoning parser")
         if not isinstance(identity["model_path"],str) or not identity["model_path"]:
             raise ValueError("server manifest has no model path")
         if not isinstance(identity["versions"].get("vllm"),str) or not identity["versions"]["vllm"]:
@@ -204,7 +209,8 @@ def resolve_config(profile: str | Path | InferenceConfig | None = None, *,
         data.setdefault("model",DEFAULT_DRAFT_MODEL)
         if data.get("backend","api") == "vllm":
             data.setdefault("tokenizer_revision",data.get("model_revision"))
-            data.setdefault("reasoning_effort","medium" if data.get("enable_thinking",True) else None)
+            effort = "xhigh" if str(data["model"]).startswith("Qwen/Qwen4-") else "medium"
+            data.setdefault("reasoning_effort", effort if data.get("enable_thinking", True) else None)
         else:
             data.setdefault("reasoning_effort",default_effort)
         for name,value in (("model",model),("reasoning_effort",reasoning_effort),("max_output_tokens",max_output_tokens)):

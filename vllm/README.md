@@ -1,8 +1,66 @@
 # Qwen inference for ITPEval
 
-This adds local `Qwen/Qwen3.8-27B` inference for Draft and Sketch in both
-Babel Formal and Hundred Theorems. The existing GPT-5.6 Terra API path is the
-default. Both Isabelle verification pipelines use the same inference adapter.
+## Local Qwen4 proof completion
+
+The sampled runner sends Sketch requests to its usual profile. With
+`--proof-completion`, Local, Feedback Repair and Full use the pinned
+[Qwen4-35B-A3B checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8)
+with [xhigh reasoning](https://huggingface.co/Qwen/Qwen4-35B-A3B#thinking-control).
+The client retains only the final message content and usage statistics.
+
+Use a separate Python 3.12 environment for Qwen4. The older
+`requirements-vllm.txt` pins 0.32.0 for Qwen3.8. For Qwen4 use a compatible
+0.36.0 or newer build with the `qwen4` reasoning parser. The
+[official recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) describes the
+supported hardware and [vLLM installation instructions](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/)
+cover current CUDA wheels. The example assumes one high-memory GPU and
+BF16. Plan for GPU memory for weights and KV cache, plus host RAM for the
+N-gram table. Adjust the GPU allocation and sequence limit to your hardware.
+
+Run the setup once on the Linux GPU host.
+
+~~~bash
+cd /data/not_backed_up/yxu209/itpeval-modify
+source vllm/env_vars.sh
+conda create -n vllm-qwen4 python=3.12 -y
+conda activate vllm-qwen4
+python -m pip install uv
+uv pip install --python "$CONDA_PREFIX/bin/python" -U vllm \
+  --torch-backend=auto --extra-index-url https://wheels.vllm.ai/nightly
+python -m pip check
+python -m pip show vllm
+python vllm/download_model.py --config vllm/server.qwen4.example.json
+~~~
+
+Start the server in one terminal. The Qwen4 launch uses
+`--trust-remote-code` for the tokenizer from the pinned model snapshot.
+Review that code before running it on the lab machine. Exact package
+versions and GPU settings are recorded under `vllm/logs/qwen4/`.
+
+~~~bash
+cd /data/not_backed_up/yxu209/itpeval-modify
+conda activate vllm-qwen4
+bash vllm/launch_qwen.sh --config vllm/server.qwen4.example.json
+~~~
+
+In the main environment on the same host, check the server once ready.
+
+~~~bash
+cd /data/not_backed_up/yxu209/itpeval-modify
+conda activate itpeval
+python vllm/check_server.py --smoke \
+  --llm-config eval/configs/inference/qwen4_completion.example.json
+~~~
+
+The server listens on `127.0.0.1:30003` and writes `vllm/logs/qwen4/server.log`.
+The default total context is 98,304 tokens with 32,768 reserved for
+generation. The client validates the server manifest and checks the token
+budget before generation. Use a matching server and inference profile when
+changing the alias, port, manifest, or checkpoint. See the
+[sampled evaluator](../eval/sampled_evaluation/README.md#llm-proof-completion)
+for the paired experiment.
+
+## Qwen3.8 Draft and Sketch server
 
 The Python 3.12 server runs in the activated `vllm` conda environment. The Python 3.10 ITPEval
 environment sends HTTP requests to it; it does not import vLLM or PyTorch.

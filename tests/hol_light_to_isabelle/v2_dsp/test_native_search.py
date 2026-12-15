@@ -164,6 +164,37 @@ class NativeSearchTests(unittest.TestCase):
         self.assertEqual(["True"], result["goals"])
         self.assertEqual([], result["assumptions"])
 
+    def test_feedback_requires_a_failed_local_patch_and_preserves_fragment_line_numbers(self):
+        path = self.result(action="complete", success="false", target_closed="false")
+        root = ET.parse(path).getroot()
+        state = ET.SubElement(root, "completion_feedback")
+        ET.SubElement(state, "line").text = "2"
+        ET.SubElement(state, "command").text = "by blast"
+        ET.SubElement(ET.SubElement(state, "goals"), "item").text = "P"
+        ET.ElementTree(root).write(path, encoding="utf-8")
+        request = {**self.request, "action": "complete", "capture_completion_site": "true"}
+        with self.assertRaises(NativeFailure):
+            read_result(path, request, returncode=0)
+        request.update(completion_prefix="proof -", completion_suffix="\nqed", suffix_line_offset="80")
+        result = read_result(path, request, returncode=0)
+        self.assertNotIn("completion_site", result)
+        self.assertEqual("2", result["completion_feedback"]["line"])
+        self.assertEqual(["P"], result["completion_feedback"]["goals"])
+        self.assertNotIn("completion_feedback", read_result(path, request, returncode=1))
+        with self.assertRaises(NativeFailure):
+            read_result(path, {**request, "capture_completion_site": "false"}, returncode=0)
+        root.set("success", "true")
+        root.set("target_closed", "true")
+        ET.ElementTree(root).write(path, encoding="utf-8")
+        with self.assertRaises(NativeFailure):
+            read_result(path, request, returncode=0)
+        root.set("success", "false")
+        root.set("target_closed", "false")
+        ET.SubElement(root, "completion_site")
+        ET.ElementTree(root).write(path, encoding="utf-8")
+        with self.assertRaises(NativeFailure):
+            read_result(path, request, returncode=0)
+
     def test_suffix_snapshot_requires_local_capture_and_restores_original_sketch_lines(self):
         path = self.result(action="complete", success="false", target_closed="false")
         root = ET.parse(path).getroot()

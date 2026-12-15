@@ -16,7 +16,7 @@ from ...context_helpers.prompts import BUNDLE_FIELD, render_helper
 from .input_contract import normalize_proof, normalize_sketch
 from .runtime import CANCEL_EVENT
 
-PROMPT_VERSION = "isabelle2026_proof_completion_v2"
+PROMPT_VERSION = "isabelle2026_proof_completion_v3"
 SYSTEM_PROMPT = (
     "Complete the requested Isabelle2026/HOL proof. The declaration and executed proof prefix "
     "are authoritative. For a local repair, start from the reported replacement state. Use the "
@@ -57,6 +57,17 @@ LOCAL_TASK = (
     "subgoals at the replacement boundary are the ones your code must solve."
 )
 
+FEEDBACK_TASK = (
+    "Repair the rejected local proof once. Return a complete replacement for the same command, "
+    "starting at the original replacement boundary. Use the rejected code, diagnostic and any "
+    "inner goals only to identify the error. All steps of the rejected fragment have been rolled "
+    "back. Recreate any facts or bindings you need from it. Correct the failing inference, then "
+    "check the rest of the fragment against the original goals. For a missing fact, use an "
+    "in-scope fact or prove the needed instance. For a type mismatch, check instantiations. For "
+    "remaining goals or a timeout, supply explicit premises or split the argument. Return only "
+    "the corrected Isar fragment. Omit the original sketch suffix and any explanation."
+)
+
 FULL_TASK = (
     "Return the whole proof body after the fixed declaration and proof prefix. Begin with by or "
     "proof, and close the theorem and every local goal. Reuse sound parts of the sketch, and replace "
@@ -94,7 +105,7 @@ def _excerpt(value, limit):
 
 
 def build_prompt(record, sketch, obligation, *, site, failed_site=None, local_failure=None,
-                 checked_prefix=None):
+                 checked_prefix=None, feedback=None):
     sections = []
 
     def add(label, value, limit=8000):
@@ -112,6 +123,16 @@ def build_prompt(record, sketch, obligation, *, site, failed_site=None, local_fa
         add("EXACT COMMAND TO REPLACE AT SKETCH LINE " + site["line"], site["command"], 2400)
         add("ORIGINAL SKETCH AFTER THIS OBLIGATION", site["proof_after"], 4800)
         task = LOCAL_TASK
+        if feedback is not None:
+            task = FEEDBACK_TASK + "\n\n" + LOCAL_TASK
+            add("REJECTED LOCAL PROOF", feedback["proof"])
+            add(feedback["source"] + " DIAGNOSTIC FOR THE REJECTED PROOF", feedback["error"], 2400)
+            state = feedback["state"]
+            add("FAILED LINE IN THE REJECTED PROOF", state.get("line"))
+            add("FAILED COMMAND IN THE REJECTED PROOF", state.get("command"), 2000)
+            add("SUBGOALS AT FAILURE (diagnostic only)", "\n\n".join(state.get("goals", ())), 4000)
+            add("ASSUMPTIONS AT FAILURE (diagnostic only)", "\n".join(state.get("assumptions", ())), 2000)
+            add("CHAINED FACTS AT FAILURE (diagnostic only)", "\n".join(state.get("chained_facts", ())), 2000)
     else:
         add("ORIGINAL SKETCH", sketch)
         add("CHECKED PROOF BODY BEFORE THE LATEST FAILURE (reuse the completed steps)", checked_prefix)
@@ -187,7 +208,7 @@ class ProofCompletion:
 
     def metadata(self):
         return {"model": self.llm.to_metadata(), "prompt_version": PROMPT_VERSION,
-                "concurrency": self.concurrency, "completion_policy": "continue_checked_suffix_v1"}
+                "concurrency": self.concurrency, "completion_policy": "continue_checked_suffix_v2"}
 
     def _generate(self, prompt, deadline):
         while not self.slots.acquire(timeout=min(0.25, _remaining(deadline))):
@@ -210,6 +231,7 @@ class ProofCompletion:
         if report is None:
             report = {
                 **self.metadata(), "trigger": trigger, "verified": False, "attempts": [],
+                "feedback_repair_enabled": config.feedback_repair_enabled,
                 "initial_failure": {"category": baseline.get("failure_category"), "obligation": obligation,
                                     "sketch_line": site["line"] if site else None,
                                     "result_path": baseline.get("result_path")},
@@ -218,18 +240,30 @@ class ProofCompletion:
         end = started + budget
         stages = []
         if trigger and site and site.get("goals"):
-            stages.append(("local", site, min(end, time.monotonic() + budget / 2)))
-        stages.append(("full", None, end))
+            stages.append(("local", site))
+            if config.feedback_repair_enabled:
+                stages.append(("feedback_repair", site))
+        stages.append(("full", None))
         completed = None
         checked_prefix = site["proof_before"] if site and report["attempts"] else None
         local_failure = None
-        for scope, patch, deadline in stages:
+        feedback = None
+        for scope, patch in stages:
+            if scope == "feedback_repair" and feedback is None:
+                continue
             began = time.monotonic()
-            if began >= deadline:
+            if began >= end:
                 report["budget_exhausted"] = True
                 break
+            deadline = end
+            if scope == "local":
+                deadline = min(end, began + budget / 2)
+            elif scope == "feedback_repair":
+                # Leave at least half of the remaining budget for a full proof.
+                deadline = began + (end - began) / 2
             prompt = build_prompt(record, sketch, obligation, site=patch, failed_site=site,
-                                  local_failure=local_failure, checked_prefix=checked_prefix)
+                                  local_failure=local_failure, checked_prefix=checked_prefix,
+                                  feedback=feedback if scope == "feedback_repair" else None)
             attempt = {"scope": scope, "status": "failed", "trigger": trigger,
                        "sketch_line": site["line"] if site else None,
                        "prompt_sha256": prompt_hash(prompt.system_prompt, prompt.user_prompt)}
@@ -237,11 +271,13 @@ class ProofCompletion:
             if patch and report["attempts"]:
                 job += f"-{len(report['attempts']) + 1}"
             stage = "generation"
+            candidate = None
             try:
                 response = self._generate(prompt, deadline)
                 attempt["response"] = getattr(response, "metadata", {})
+                candidate = visible_text(response)
                 stage = "validation"
-                proof = normalize_sketch(visible_text(response), allow_hammer=False,
+                proof = normalize_sketch(candidate, allow_hammer=False,
                                          allow_fact_prefix=patch is not None)
                 stage = "isabelle"
                 _remaining(deadline)
@@ -269,11 +305,19 @@ class ProofCompletion:
                     completed = checked
                 else:
                     attempt.update(failure_category=checked.get("failure_category") or "incomplete_proof",
-                                   error=(checked.get("error") or "Isabelle did not close the target")[:2000])
+                                   error=_excerpt(checked.get("error") or "Isabelle did not close the target", 2400))
+                    # Only the native fragment evaluator emits this snapshot.
+                    # Errors in the checked prefix, later Sketch or worker cannot
+                    # be repaired by rewriting this command.
+                    if scope == "local" and "completion_feedback" in checked:
+                        feedback = {"source": "ISABELLE", "proof": proof, "error": attempt["error"],
+                                    "state": checked["completion_feedback"]}
             except InterruptedError:
                 raise
             except (ImportError, OSError, ValueError, RuntimeError) as exc:
                 attempt.update(error=f"{type(exc).__name__}: {exc}"[:2000])
+                if scope == "local" and stage == "validation" and isinstance(exc, ValueError):
+                    feedback = {"source": "VALIDATOR", "proof": candidate, "error": attempt["error"], "state": {}}
                 if getattr(exc, "metadata", None):
                     attempt["response"] = exc.metadata
                 if getattr(exc, "category", None):
@@ -283,5 +327,7 @@ class ProofCompletion:
             if completed is not None:
                 break
             local_failure = attempt.get("error")
+        if completed is None and time.monotonic() >= end:
+            report["budget_exhausted"] = True
         report["elapsed_s"] = round(time.monotonic() - started, 3)
         return completed, report

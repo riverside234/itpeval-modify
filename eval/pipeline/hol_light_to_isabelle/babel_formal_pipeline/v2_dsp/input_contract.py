@@ -235,13 +235,19 @@ def save_results(path, records: list[dict], *, mode: str, preserve_unselected=Fa
 
 def proof_completion_summary(records: list[dict]) -> dict:
     by_trigger = {}
+    repairs = {"attempted": 0, "closed": 0}
     for row in records:
         report = row.get("proof_completion")
         if report:
             counts = by_trigger.setdefault(report["trigger"], {"attempted": 0, "verified": 0})
             counts["attempted"] += 1
             counts["verified"] += int(report["verified"])
-    return {"attempted": sum(count["attempted"] for count in by_trigger.values()),
+            for attempt in report.get("attempts", ()):
+                if attempt["scope"] == "feedback_repair":
+                    repairs["attempted"] += 1
+                    repairs["closed"] += int(attempt["status"] in {"local_closed", "verified"})
+    return {"feedback_repair": repairs,
+            "attempted": sum(count["attempted"] for count in by_trigger.values()),
             "verified": sum(count["verified"] for count in by_trigger.values()),
             "by_trigger": by_trigger}
 

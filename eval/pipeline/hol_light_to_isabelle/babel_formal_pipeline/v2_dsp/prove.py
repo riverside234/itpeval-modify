@@ -18,7 +18,7 @@ from .parallel import add_parallel_arguments, parallel_options, plan_parallel, p
 from .input_contract import (cli_mode, MODES, align_samples, envelope, load_inputs, output_path as native_output_path,
                              validate_artifacts, save_results)
 from .proof_completion import ProofCompletion
-from eval.pipeline.proof_transfer.llm import resolve_model_config
+from .completion_config import add_completion_arguments, resolve_completion
 
 
 DEFAULT_OUTPUT = native_output_path(None, results_dir=RESULTS_DIR, filename="verified.jsonl", mode="draft")
@@ -33,13 +33,17 @@ def verification_cache(output, mode, *, resume):
             if resume and row.get("verified") and row.get("checker_version") == CHECKER_VERSION}
 
 
-def check_sketch(record, *, config, backend, native_factory, results_dir, sketch_source,
-                 completed, backend_error=None, proof_completion=None):
+def verification_identity(record, config, backend, sketch_source, proof_completion):
     settings = {**envelope(sketch_source), "record": record, "backend": backend,
                 "config": config.__dict__, "checker_version": CHECKER_VERSION}
     if proof_completion is not None:
         settings["proof_completion"] = proof_completion.metadata()
-    identity = fingerprint(settings)
+    return fingerprint(settings)
+
+
+def check_sketch(record, *, config, backend, native_factory, results_dir, sketch_source,
+                 completed, backend_error=None, proof_completion=None):
+    identity = verification_identity(record, config, backend, sketch_source, proof_completion)
     if backend_error is None and identity in completed:
         return completed[identity]
     if backend_error is not None and not record.get("sketch_error"):
@@ -65,7 +69,8 @@ def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
                    workers: int = 1, threads_per_worker: int | None = None,
                    memory_per_worker_gb: float = 4.0,
                    dependency_jobs: int | None = None, dependency_threads: int | None = None,
-                   prepared_native=None, proof_completion: ProofCompletion | None = None) -> list[dict]:
+                   prepared_native=None, proof_completion: ProofCompletion | None = None,
+                   cached_results=None) -> list[dict]:
     """Accept this run's prepared backend and worker factory after a context gate."""
     records = load_inputs(input_path, mode=sketch_source, artifacts=True, samples=True, topic=topic, target_key=target_key, limit=limit)
     records = align_samples(records, expected, expected_samples, mode=sketch_source)
@@ -80,7 +85,8 @@ def prove_sketches(*, config: DspConfig, input_path: str = DEFAULT_INPUT,
     if repo_path(input_path) == repo_path(output_path) or prove_output and repo_path(input_path) == repo_path(prove_output):
         raise ValueError("Sketch/Prove input and verification outputs must be distinct")
     output = repo_path(output_path)
-    completed = verification_cache(output, sketch_source, resume=resume)
+    completed = (cached_results if cached_results is not None and resume
+                 else verification_cache(output, sketch_source, resume=resume))
     if prove_output and repo_path(prove_output).is_file():
         validate_artifacts(read_jsonl(prove_output), sketch_source)
     plan = plan_parallel(config, workers=workers, threads_per_worker=threads_per_worker,
@@ -142,9 +148,7 @@ def main(*, default_input: str = DEFAULT_INPUT, default_output: str = DEFAULT_OU
     parser.add_argument("--target-key")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--no-resume", action="store_true")
-    parser.add_argument("--proof-completion", action="store_true",
-                        help="Ask the LLM to complete proofs after native search timeouts")
-    parser.add_argument("--llm-config", help="Inference profile for optional proof completion")
+    add_completion_arguments(parser, standalone=True)
     add_parallel_arguments(parser)
     if expected_source in {"hol-most-match", "hundred-theorems"}:
         parser.set_defaults(memory_per_worker_gb=12.0)
@@ -155,8 +159,10 @@ def main(*, default_input: str = DEFAULT_INPUT, default_output: str = DEFAULT_OU
         if args.sketch_source == "hol-light-proof":
             parser.error("direct mode requires --input with saved direct sketches")
         args.input = default_input
-    completion = (ProofCompletion(resolve_model_config(args.llm_config, default_effort="high"))
-                  if args.proof_completion else None)
+    try:
+        completion = resolve_completion(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     records = prove_sketches(
         proof_completion=completion, config=DspConfig.load(args.config), input_path=args.input, output_path=args.output,
         prove_output=args.prove_output, topic=args.topic, target_key=args.target_key,

@@ -52,6 +52,33 @@ class NativeIntegrationTests(unittest.TestCase):
         self.assertFalse(invalid["success"])
         self.assertFalse(any(step["mode"] == "hammer" for step in invalid["step_results"]))
 
+    def test_feedback_repair_uses_the_original_boundary_after_a_failed_inner_command(self):
+        config = self.config
+        checker = Checker(config)
+        prefix = "proof -\n assume h: P\n have q: P\n "
+        suffix = "\n show P using q by assumption\nqed"
+        row = control_record(prefix + "sledgehammer" + suffix, conclusion=r"P \<Longrightarrow> P")
+        site = {"proof_before": prefix, "proof_after": suffix, "line": "4", "command": "sledgehammer"}
+        parent = NativeSearch(config).infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+        native = PreparedNative(config, parent)
+
+        def complete(body):
+            return native.request(row, body, directory=checker.directory("test-feedback-"),
+                                  action="complete", heuristics=(), capture_completion_site=True,
+                                  completion_site=site, deadline=time.monotonic() + config.target_timeout_s)
+
+        failed = complete("proof -\n have bad: False\n by simp\n show P using h by assumption\nqed")
+        self.assertFalse(failed["success"])
+        self.assertNotIn("completion_site", failed)
+        state = failed["completion_feedback"]
+        self.assertIn("by simp", state["command"])
+        self.assertEqual("3", state["line"])
+        self.assertTrue(any("False" in goal for goal in state["goals"]))
+        repaired = complete("using h by assumption")
+        self.assertTrue(repaired["target_closed"], repaired["error"])
+        self.assertNotIn("completion_feedback", repaired)
+        self.assertNotIn("have bad", repaired["isabelle_proof"])
+
     def test_local_completion_captures_only_a_later_unsolved_gap(self):
         config = replace(self.config, provers=("simp",))
         native = NativeSearch(config)
@@ -65,6 +92,7 @@ class NativeIntegrationTests(unittest.TestCase):
             deadline=time.monotonic() + config.target_timeout_s)
         self.assertFalse(result["success"])
         self.assertFalse(result["target_closed"])
+        self.assertNotIn("completion_feedback", result)
         later = result["completion_site"]
         self.assertEqual("6", later["line"])
         self.assertIn("using h by assumption", later["proof_before"])

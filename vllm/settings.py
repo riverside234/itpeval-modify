@@ -84,7 +84,7 @@ def metadata_hashes(directory: Path) -> dict:
     tokenizer = {}
     templates = {}
     for path in directory.iterdir():
-        if path.is_file() and (path.name.startswith(("tokenizer","special_tokens","vocab","merges"))
+        if path.is_file() and (path.name.startswith(("tokenizer","special_tokens","vocab","merges","encoding_qwen4"))
                                or "chat_template" in path.name):
             tokenizer[path.name] = file_hash(path)
         if path.is_file() and ("chat_template" in path.name or path.name=="tokenizer_config.json"):

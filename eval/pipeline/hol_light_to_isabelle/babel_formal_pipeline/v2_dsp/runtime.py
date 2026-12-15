@@ -73,12 +73,15 @@ class DspConfig:
     target_timeout_s: float = 1200
     reconstruction_timeout_s: float | None = 60
     proof_completion_timeout_s: float = 300
+    feedback_repair_enabled: bool = True
 
     def __post_init__(self):
         if self.backend != "isabelle-native" or self.expected_isabelle_version != "Isabelle2026":
             raise ValueError("v2_dsp uses Isabelle2026; use v2_dsp_pisa for DSP/PISA/Isabelle2021")
         if isinstance(self.threads, bool) or not isinstance(self.threads, int) or self.threads < 1:
             raise ValueError("threads must be a positive integer")
+        if not isinstance(self.feedback_repair_enabled, bool):
+            raise ValueError("feedback_repair_enabled must be a boolean")
         millisecond_timeouts = ("context_step_timeout_s", "step_timeout_s", "hammer_timeout_s",
                                 "preplay_timeout_s", "reconstruction_timeout_s")
         for name in (*millisecond_timeouts, "startup_timeout_s", "dependency_timeout_s",

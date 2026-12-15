@@ -177,24 +177,27 @@ fun inspect_fact ctxt forbidden requested =
                      else row "resolved" name scope propositions end))
   end;
 
-(* The patch boundary is a native outer-syntax span. Report the original
-   obligation, even if normalization or partial reconstruction changed the
-   subgoal later passed to Sledgehammer. *)
-fun completion_site state before_text span after_text =
+fun proof_state_fields state =
   let
     val {context, facts, goal} = Proof.goal (Toplevel.proof_of state);
     val ctxt = Config.put Printer.show_types true context;
-    val line = the_default 1 (get_first (fn tok =>
-      if Token.is_proper tok then Position.line_of (Token.pos_of tok) else NONE) span);
     fun items name render values = elem name [] (map (text "item" o render) values);
   in
-    elem "completion_site" []
-      [text "line" (string_of_int line), text "command" (source_text span),
-       text "proof_before" before_text, text "proof_after" after_text,
-       items "goals" (Syntax.string_of_term ctxt) (take 8 (Thm.prems_of goal)),
-       items "assumptions" (Thm.string_of_thm ctxt) (take 24 (rev (Assumption.all_prems_of ctxt))),
-       items "chained_facts" (Thm.string_of_thm ctxt) (take 24 facts)]
+    [items "goals" (Syntax.string_of_term ctxt) (take 8 (Thm.prems_of goal)),
+     items "assumptions" (Thm.string_of_thm ctxt) (take 24 (rev (Assumption.all_prems_of ctxt))),
+     items "chained_facts" (Thm.string_of_thm ctxt) (take 24 facts)]
   end;
+
+fun command_fields span =
+  let val line = get_first (fn tok =>
+    if Token.is_proper tok then Position.line_of (Token.pos_of tok) else NONE) span
+  in [text "line" (the_default "" (Option.map string_of_int line)), text "command" (source_text span)] end;
+
+(* The patch boundary is the original obligation before any search transformations. *)
+fun completion_site state before_text span after_text =
+  elem "completion_site" []
+    (command_fields span @ [text "proof_before" before_text, text "proof_after" after_text] @
+     proof_state_fields state);
 
 fun run driver_theory request_file result_file =
   let
@@ -216,6 +219,7 @@ fun run driver_theory request_file result_file =
        (action = "complete" andalso is_some (optional_child nodes "completion_prefix"))) andalso
       Option.map XML.content_of (optional_child nodes "capture_completion_site") = SOME "true";
     val failed_site = Unsynchronized.ref (NONE: XML.tree option);
+    val patch_feedback = Unsynchronized.ref (NONE: XML.tree option);
     val attempts = Unsynchronized.ref ([]: XML.tree list);
     val inspected = Unsynchronized.ref ([]: XML.tree list);
     val settings = Unsynchronized.ref ([]: (string * string) list);
@@ -484,12 +488,31 @@ fun run driver_theory request_file result_file =
                       (implode (map source_text rest))) ()
                   else ();
               in Exn.reraise exn end);
-    fun explicit_proof state source =
+    fun explicit_step span current =
+      if check_proof_span span then fail "rejected_proof" "completion cannot invoke Sledgehammer"
+      else ensure_real (execute "completion" current span);
+    fun explicit_proof state source = fold explicit_step (spans state source) state;
+
+    (* Only failures inside the generated fragment are repairable here.
+       The diagnostic state is never used as the next execution boundary. *)
+    fun local_proof saved source =
       let
+        fun feedback current span =
+          if capture_site then
+            patch_feedback := SOME (elem "completion_feedback" []
+              (command_fields span @ the_default [] (try proof_state_fields current)))
+          else ();
         fun step span current =
-          if check_proof_span span then fail "rejected_proof" "completion cannot invoke Sledgehammer"
-          else ensure_real (execute "completion" current span);
-      in fold step (spans state source) state end;
+          explicit_step span current
+          handle exn => (feedback current span; Exn.reraise exn);
+        val commands = spans saved source
+          handle exn => (feedback saved []; Exn.reraise exn);
+        val next = fold step commands saved;
+      in
+        if closes_obligation saved next then next
+        else (feedback next [];
+              fail "incomplete_obligation" "completion did not close the selected obligation")
+      end;
     fun complete opened source =
       (case optional_child nodes "completion_prefix" of
         NONE => (explicit_proof opened source, [source])
@@ -499,9 +522,7 @@ fun run driver_theory request_file result_file =
             val saved = explicit_proof opened before_text;
             val _ = if Toplevel.is_proof saved then ()
                     else fail "incomplete_proof" "completion prefix does not leave an open obligation";
-            val next = explicit_proof saved source;
-            val _ = if closes_obligation saved next then ()
-                    else fail "incomplete_obligation" "completion did not close the selected obligation";
+            val next = local_proof saved source;
             val suffix = value nodes "completion_suffix";
           in search_steps (spans next suffix) (next, [before_text ^ "\n", source ^ "\n"]) end);
     fun work () =
@@ -575,7 +596,7 @@ fun run driver_theory request_file result_file =
        elem "attempts" [] (rev (!attempts)),
        elem "settings" [] (map (fn (name, value) => elem "param" [("name", name)] [XML.Text value]) (!settings))] @ (if action = "inspect_facts" then
         [elem "facts" [("schema", "dsp_native_fact_inspection_v1"), ("boundary", "before_oracle")] (!inspected)]
-        else []) @ the_list (!failed_site));
+        else []) @ the_list (!failed_site) @ the_list (!patch_feedback));
     val _ = File.write (Path.explode result_file) (XML.string_of result);
   in () end;
 

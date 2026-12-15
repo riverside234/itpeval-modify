@@ -34,11 +34,54 @@ def target_label(target, detail):
     return label
 
 
+def category_of(row):
+    detail = row.get("failure_detail") or {}
+    return detail.get("timeout_kind") or row.get("failure_category") or "unspecified"
+
+
+def _diagnostic(value):
+    # ML often prefixes the useful error with a command on its own line.
+    message = str(value or "")
+    primary = diagnostic_excerpt(message)
+    if primary.lower().startswith("failed command") and "\n" in message:
+        explanation = diagnostic_excerpt(message.partition("\n")[2])
+        if explanation and explanation != primary:
+            primary += " — " + explanation
+    return escape(primary, quote=False)
+
+
+def _attempt_lines(completion):
+    lines = []
+    attempts = completion.get("attempts") or ()
+    initial = completion.get("initial_failure") or {}
+    if attempts:
+        location = f" at sketch line {initial['sketch_line']}" if initial.get("sketch_line") else ""
+        lines.append(f"  - Completion triggered by `{completion.get('trigger', 'timeout')}`{location}.")
+    for attempt in attempts:
+        title = {"local": "Local", "feedback_repair": "Feedback Repair", "full": "Full"}.get(
+            attempt["scope"], attempt["scope"])
+        location = ""
+        if attempt["scope"] != "full" and attempt.get("sketch_line"):
+            location = f" at line {attempt['sketch_line']}"
+        status = attempt.get("status", "unknown")
+        if status == "local_closed":
+            status = f"closed the gap and advanced to line {attempt.get('next_sketch_line', '?')}"
+        elif status == "failed" and attempt.get("stage"):
+            status += " during " + {"isabelle": "Isabelle checking"}.get(attempt["stage"], attempt["stage"])
+        seconds = attempt.get("elapsed_s")
+        duration = f" ({seconds:.1f} s)" if seconds is not None else ""
+        reason = _diagnostic(attempt.get("error"))
+        lines.append(f"  - **{title}**{location} {status}{duration}" + (f" — {reason}" if reason else ""))
+    if completion.get("budget_exhausted"):
+        lines.append("  - The shared completion time budget ran out.")
+    return lines
+
+
 def write_failure_report(path, *, output, total, outcomes, inspect_only=False, error=None):
     lines = ["# Failure summary", "", f"[Run summary](../{path.name})", ""]
     groups = defaultdict(list)
     if error:
-        lines.append(f"**Run stopped.** {escape(diagnostic_excerpt(error), quote=False)}")
+        lines.append(f"**Run stopped.** {_diagnostic(error)}")
     else:
         if inspect_only:
             outcomes = [
@@ -53,23 +96,33 @@ def write_failure_report(path, *, output, total, outcomes, inspect_only=False, e
             phase = PROOF_PHASES.get(row.get("failed_phase"))
             if detail.get("stage") == "prove" and phase:
                 stage = f"{stage} ({phase})"
-            category = row.get("failure_category") or "unspecified"
             reason = detail.get("reason") or "The checker recorded no diagnostic message."
-            attempts = (row.get("proof_completion") or {}).get("attempts") or ()
-            if attempts:
-                repair_error = diagnostic_excerpt(attempts[-1].get("error"))
-                reason = f"{reason} LLM completion tried {', '.join(attempt['scope'] for attempt in attempts)}."
-                if repair_error:
-                    reason += f" Last attempt reported {repair_error}"
-            groups[stage, category, reason].append(target_label(row["target"], detail))
+            groups[stage, category_of(row)].append((reason, row))
 
-        failed = sum(len(targets) for targets in groups.values())
+        failed = sum(len(entries) for entries in groups.values())
         if failed:
             action = "failed context preparation" if inspect_only else "did not verify"
-            lines += [f"**{failed} of {total} targets** {action}.", ""]
-            for (stage, category, reason), targets in sorted(groups.items()):
-                lines.append(f"- **{stage}** (`{category}`, {len(targets)}) {escape(reason, quote=False)}")
-                lines.append("  " + ", ".join(targets))
+            lines += [f"**{failed} of {total} targets** {action}."]
+            for (stage, category), entries in sorted(groups.items(), key=lambda item: -len(item[1])):
+                lines += ["", f"## {stage} · `{category}` ({len(entries)})", ""]
+                reasons = defaultdict(list)
+                for reason, row in entries:
+                    reasons[reason].append(row)
+                for reason, affected in reasons.items():
+                    lines += [_diagnostic(reason), ""]
+                    for row in affected:
+                        detail = row.get("failure_detail") or {}
+                        label = target_label(row["target"], detail)
+                        reused = " · reused result" if row.get("proof_reused_from") else ""
+                        lines.append(f"- {label}{reused}")
+                        if detail.get("sketch_excerpt"):
+                            snippet = escape(detail["sketch_excerpt"], quote=False)
+                            description = "Sketch" if detail.get("line") else "Preceding Sketch command"
+                            lines.append(f"  - {description} <code>{snippet}</code>")
+                        if detail.get("goal"):
+                            lines.append(f"  - Open goal <code>{escape(detail['goal'], quote=False)}</code>")
+                        lines.extend(_attempt_lines(row.get("proof_completion") or {}))
+                    lines.append("")
         else:
             action = "completed offline inspection" if inspect_only else "verified"
             lines.append(f"All {total} targets {action}.")

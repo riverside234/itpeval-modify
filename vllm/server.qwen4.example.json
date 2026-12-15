@@ -1,0 +1,21 @@
+{
+  "model": "Qwen/Qwen4-35B-A3B",
+  "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+  "model_dir": "vllm/models/Qwen4-35B-A3B",
+  "host": "127.0.0.1",
+  "port": 30003,
+  "cuda_visible_devices": "0",
+  "dtype": "bfloat16",
+  "quantization": null,
+  "tensor_parallel_size": 1,
+  "max_model_len": 98304,
+  "max_num_seqs": 4,
+  "gpu_memory_utilization": 0.9,
+  "manifest": "vllm/logs/qwen4/server_manifest.json",
+  "log": "vllm/logs/qwen4/server.log",
+  "expected_versions": {
+    "vllm": ">=0.36.0.dev0",
+    "transformers": "*",
+    "huggingface-hub": "*"
+  }
+}

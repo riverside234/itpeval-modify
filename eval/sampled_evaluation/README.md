@@ -20,7 +20,7 @@ targets that import AFP theories. Most-match defaults to the config shown above.
 The runner samples 50 distinct extracted targets by default. Omit `--seed`
 to generate one. The sample and seed are saved before the context check.
 Repeat the command with the same dataset, count, and seed to reuse that
-sample and resume compatible Sketches and verified proofs. Use a distinct
+sample and resume compatible Sketches and completed checks. Use a distinct
 seed for another concurrent evaluation of the same dataset.
 
 After the shared context checks, Isabelle can start each proof as soon as
@@ -60,34 +60,84 @@ the same sample. Offline inspections report problems with context preparation.
 
 ## LLM proof completion
 
-Add the flag to reuse the sampled cohort and its compatible saved Sketches.
+The three datasets share this workflow. The Sketch profile still defaults to
+the API. The `--proof-completion` flag routes Local, Feedback Repair and Full
+to local `Qwen/Qwen4-35B-A3B` with `xhigh` reasoning on port 30003.
+[Start and check the Qwen4 server](../../vllm/README.md#local-qwen4-proof-completion)
+in its Python 3.12 environment before using the local profile. A missing
+manifest stops the run. A local inference failure never sends the prompt
+to a paid API.
+
+Use these commands in the main ITPEval environment. If a compatible
+baseline already exists, start at the second command.
 
 ~~~bash
-python -m eval.sampled_evaluation.run \
-  --dataset most-match --count 50 --seed 42 \
-  --config eval/configs/hol_light_to_isabelle/v2_dsp_most_match_2026.example.json \
-  --llm-config eval/configs/inference/api.example.json \
-  --workers 55 --sketch-concurrency 24 --proof-completion
+cd /data/not_backed_up/yxu209/itpeval-modify
+conda activate itpeval
+COMMON=(--dataset hundred-theorems --seed 42 --workers 55 --sketch-concurrency 24)
+python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 2
+python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 2 --proof-completion
+python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50
+python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50 --proof-completion
 ~~~
 
-The Sketch profile is also used for proof completion. Each LLM phase observes
-the `--sketch-concurrency` cap, and a theorem continues to hold one shared
-worker slot during completion. Both overlap and `--staged` scheduling support
-the flag. Use `--staged` for vLLM with `--sketch-concurrency 1`.
+- `--llm-config PATH` selects Sketch inference only.
+- `--completion-llm-config sketch` explicitly uses the Sketch model for all
+  completion attempts. A JSON profile path selects another model.
+- `--completion-concurrency N` sets the completion limit independently of
+  Sketch generation. Local inference defaults to the server's `max_num_seqs`
+  (four in the example), capped by `--workers`. API completion defaults to
+  the Sketch concurrency. One theorem holds one worker throughout.
+- Both overlap and `--staged` work with API Sketch and local completion.
+  A local **Sketch** profile needs `--sketch-concurrency 1` and uses staged
+  scheduling.
 
-If a local repair succeeds and a later block times out, the next local request
-uses the checked prefix and the new subgoals. Each distinct timed-out block
-can receive one local attempt within the shared per-Sketch time budget.
-Only a fully verified theorem counts toward the verification rate.
+Each timed-out block gets a local attempt. A validator or Isabelle rejection
+allows one Feedback Repair with the rejected code and diagnostic. Checked
+local progress is preserved across subsequent gaps. A full proof attempt
+remains available. All attempts, queueing and checks share
+`proof_completion_timeout_s` (300 seconds by default). If many simultaneous
+timeouts exhaust the budget waiting for the GPU, reduce the number of
+workers or increase that budget. Set `feedback_repair_enabled` to `false`
+to skip feedback. See [native settings](../pipeline/hol_light_to_isabelle/babel_formal_pipeline/v2_dsp/README.md#proof-completion-and-time-budgets).
 
-Verified results, outcomes, and proof work files for this mode are under
-`expand/proof-completion/` in the sample directory. The report and failure
-summary have a `-proof-completion` suffix. The report shows native passes and
-LLM recoveries from Hammer and reconstruction timeouts separately. The
-`--export-theories` option reads the checked results for the selected mode.
+## Resuming and comparing runs
 
-See the [native configuration](../pipeline/hol_light_to_isabelle/babel_formal_pipeline/v2_dsp/README.md#proof-completion-and-time-budgets)
-for the reconstruction and completion time budgets.
+Samples with the same dataset and seed now use prefixes of a fixed
+permutation. A larger run starts with the largest compatible saved cohort,
+including a legacy `sample.json`. Existing sample manifests remain frozen.
+Different counts, seeds and datasets have separate directories. Keep the
+lab's original `eval/results/` files. Markdown reports alone cannot restore
+Sketches or checked proofs.
+
+- The runner first looks for the matching baseline Sketch. It checks the
+  input, theorem, prompt version and contents, model profile, sample index
+  and validator version. A validator-rejected answer counts as a completed
+  generation. A request without a visible answer can be retried.
+- A first comparison checks the same Sketches with completion enabled so
+  Isabelle can capture the failed proof state. Native-only verdicts cannot
+  satisfy the completion cache. Within a mode the runner also reuses
+  compatible completed checks, including genuine proof failures. The check
+  identity covers the actual generated Sketch, native adapter, Isabelle
+  settings, environment, checker and completion profile. A change to any
+  of these may require new verification even when the Sketch is reusable.
+  Context preparation still validates current sources and prepares shared
+  Isabelle dependencies. Compatible per-target context checks can be reused.
+- With two compatible results already saved in the same mode, increasing
+  the count to 50 needs 48 new Sketches and proof checks. Use `--no-resume`
+  to regenerate the selected mode on the frozen sample.
+- Baseline files remain in `expand/`. Local Qwen4 uses
+  `expand/proof-completion-qwen4-xhigh/` with separate Sketch history,
+  verified proofs, outcomes, and logs. The shared Sketch model uses
+  `expand/proof-completion/`. Other completion profiles have a profile
+  digest suffix. `--export-theories` uses the selected mode.
+- The summary and failure report live under `eval-res/` and `eval-res/failure/`
+  with the same suffix. The paired result uses only identical Sketches with
+  matching native settings from the same count and seed. Native passes
+  within the completion run are counted separately. The usage table excludes
+  cached calls. The failure report distinguishes the unresolved command,
+  original timeout and each repair attempt. Only full theorem closure
+  contributes to the verification rate.
 
 ## Export proofs for Isabelle/jEdit
 

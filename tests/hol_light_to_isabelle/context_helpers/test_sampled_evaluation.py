@@ -4,7 +4,9 @@ import asyncio
 from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import replace
+import json
 import os
+import random
 from pathlib import Path
 import tempfile
 from threading import Lock
@@ -16,7 +18,10 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import key
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.extract_hol_light import extract_records
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.generate_sketch import _generate_async
 from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import failure_detail
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import completion_config
+from eval.pipeline.hol_light_to_isabelle.context_helpers import datasets
 from eval.sampled_evaluation import run as runner
+from inference.fixtures import fake_vllm
 from eval.sampled_evaluation.failure_report import write_failure_report
 
 NATIVE = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp"
@@ -47,6 +52,177 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertEqual(5, len({key(row) for row in first}))
         self.assertEqual(len(self.population), sample["population"])
         self.assertEqual(2, extract.call_count)
+
+    def test_legacy_sample_extends_without_new_work_on_finished_targets(self):
+        population = extract_records()[:60]
+        dataset = replace(runner.DATASETS["babel-formal"], results_dir=str(self.work))
+        root = self.work / "context_helpers" / "sampled"
+        previous = root / "n2-seed-42"
+        indexed = {key(row): row for row in population}
+        legacy = [indexed[item] for item in random.Random(42).sample(sorted(indexed), 2)]
+        write_jsonl(previous / "records.jsonl", legacy)
+        (previous / "sample.json").write_text(json.dumps({
+            "version": 1, "dataset": "babel-formal", "seed": 42, "count": 2,
+            "population": len(population), "records_sha256": runner.fingerprint(legacy),
+        }), encoding="utf-8")
+        counts = Counter()
+        backend = {"backend": "isabelle-native", "isabelle_version": "Isabelle2026",
+                   "backend_fingerprint": "fixture", "itpeval_commit": "original"}
+
+        class Native:
+            def request(self, record, sketch, *, action, **options):
+                counts[action] += 1
+                if action == "context":
+                    return {"success": True, "import_resolution": {"resolved_imports": ["Main"]}}
+                if key(record) == key(legacy[0]):
+                    return {"success": False, "failure_category": "timeout", "error": "Hammer timed out",
+                            "step_results": [{"mode": "hammer", "success": False, "line": "1"}]}
+                return {"success": True, "target_closed": True, "isabelle_proof": sketch, "step_results": []}
+
+        @asynccontextmanager
+        async def api(config):
+            async def ask(**kwargs):
+                counts["sketch"] += 1
+                return "by simp"
+            yield ask
+
+        def invoke(count, *flags):
+            with patch("sys.argv", ["run", "--dataset", "babel-formal", "--count", str(count),
+                                    "--seed", "42", "--workers", "1", *flags]):
+                self.assertEqual(0, runner.main())
+
+        def sync(**kwargs):
+            counts["sketch"] += 1
+            return "by simp"
+
+        with patch.dict(runner.DATASETS, {"babel-formal": dataset}), patch.dict(
+                runner.EXTRACT, {"babel-formal": lambda: population}), patch.object(
+                runner, "REPORTS", self.work / "eval-res"), patch(
+                WORKFLOW + ".prepare_batch", side_effect=lambda cfg, records, plan: (cfg, backend, lambda _: Native())), patch(
+                NATIVE + ".generate_sketch.async_draft_model", api), patch(
+                NATIVE + ".generate_sketch.call_draft_model", sync):
+            invoke(2)
+            self.assertEqual({"context": 2, "sketch": 2, "search": 2}, dict(counts))
+            snapshot = {file: file.read_bytes() for file in previous.rglob("*.jsonl")}
+            backend["itpeval_commit"] = "report-only"
+            counts.clear()
+            invoke(50, "--staged")
+            enlarged = root / "n50-seed-42"
+            self.assertEqual(legacy, read_jsonl(enlarged / "records.jsonl")[:2])
+            self.assertEqual({"context": 48, "sketch": 48, "search": 48}, dict(counts))
+            rows = read_jsonl(enlarged / "expand" / "outcomes.jsonl")
+            self.assertEqual(50, len(rows))
+            self.assertFalse(rows[0]["verified"])
+            self.assertEqual(2, sum("proof_reused_from" in row for row in rows))
+            self.assertTrue(all(file.read_bytes() == data for file, data in snapshot.items()))
+            counts.clear()
+            with patch.dict(datasets.BY_SOURCE, {"babel-formal": replace(dataset, prompt_version="changed")}):
+                invoke(3)
+            self.assertEqual(3, counts["sketch"])
+            self.assertEqual(3, counts["search"])
+
+    def test_generated_validation_errors_stay_fixed_when_growing_the_sample(self):
+        calls = Counter()
+        backend = {"backend": "isabelle-native", "isabelle_version": "Isabelle2026", "backend_fingerprint": "fixture"}
+
+        class Native:
+            def request(self, record, sketch, *, action, **options):
+                calls[action] += 1
+                return {"success": True, "import_resolution": {"resolved_imports": ["Main"]}}
+
+        def invalid(**kwargs):
+            calls["sketch"] += 1
+            return "by sorry"
+
+        dataset = replace(runner.DATASETS["babel-formal"], results_dir=str(self.work))
+        args = ["run", "--dataset", "babel-formal", "--seed", "17", "--workers", "1", "--staged"]
+        with patch.dict(runner.DATASETS, {"babel-formal": dataset}), patch.dict(
+                runner.EXTRACT, {"babel-formal": lambda: self.population}), patch.object(
+                runner, "REPORTS", self.work / "eval-res"), patch(
+                WORKFLOW + ".prepare_batch", side_effect=lambda cfg, records, plan: (cfg, backend, lambda _: Native())), patch(
+                NATIVE + ".generate_sketch.call_draft_model", side_effect=invalid):
+            for count in (1, 2):
+                with patch("sys.argv", [*args, "--count", str(count)]):
+                    self.assertEqual(0, runner.main())
+            self.assertEqual(2, calls["sketch"])
+            self.assertFalse(calls["search"])
+            report = next((self.work / "eval-res" / "failure").glob("*n2-*.md"))
+            self.assertIn("Sketch validation", report.read_text(encoding="utf-8"))
+
+    def test_default_completion_uses_local_qwen4_and_never_rewrites_baseline(self):
+        activity = Counter()
+        backend = {"backend": "isabelle-native", "isabelle_version": "Isabelle2026", "backend_fingerprint": "fixture"}
+
+        class Native:
+            def request(self, record, sketch, *, action, **options):
+                activity[action] += 1
+                if action == "context":
+                    return {"success": True, "import_resolution": {"resolved_imports": ["Main"]}}
+                if action == "search":
+                    return {"success": False, "failure_category": "timeout", "error": "Sledgehammer timed out",
+                            "step_results": [{"mode": "hammer", "success": False, "line": "1"}]}
+                return {"success": True, "target_closed": True, "step_results": [], "isabelle_proof": sketch}
+
+        @asynccontextmanager
+        async def api(config):
+            self.assertEqual("api", config.backend)
+            async def ask(**kwargs):
+                activity["sketch"] += 1
+                return "by simp"
+            yield ask
+
+        report_dir = self.work / "eval-res"
+        dataset = replace(runner.DATASETS["babel-formal"], results_dir=str(self.work))
+        args = ["run", "--dataset", "babel-formal", "--count", "2", "--seed", "12", "--workers", "1"]
+        with patch.dict(runner.DATASETS, {"babel-formal": dataset}), patch.dict(
+                runner.EXTRACT, {"babel-formal": lambda: self.population}), patch.object(
+                runner, "REPORTS", report_dir), patch(
+                WORKFLOW + ".prepare_batch", side_effect=lambda cfg, records, plan: (cfg, backend, lambda _: Native())), patch(
+                NATIVE + ".generate_sketch.async_draft_model", api), patch(
+                NATIVE + ".proof_completion.async_draft_model", side_effect=AssertionError("unexpected completion API")), fake_vllm(self.work) as state:
+            with patch("sys.argv", args):
+                self.assertEqual(0, runner.main())
+            base = self.work / "context_helpers" / "sampled" / "n2-seed-12" / "expand"
+            snapshot = {file: file.read_bytes() for folder in (report_dir, base)
+                        for file in folder.rglob("*") if file.is_file()}
+            profile = json.loads(repo_path(completion_config.DEFAULT_PROFILE).read_text(encoding="utf-8"))
+            profile.update(server_manifest=str(state["manifest_path"]), base_url=state["profile"]["base_url"])
+            state["manifest"].update({k: profile[k] for k in ("model", "model_revision", "tokenizer_revision")})
+            state["manifest"]["settings"].update(reasoning_parser="qwen4", max_num_seqs=4)
+            state["model"] = profile["model"]
+            state["content"] = "<think>PRIVATE_REASONING</think>by simp"
+            state["manifest_path"].write_text(json.dumps(state["manifest"]), encoding="utf-8")
+            state["profile_path"].write_text(json.dumps(profile), encoding="utf-8")
+            with patch.object(completion_config, "DEFAULT_PROFILE", str(state["profile_path"])), patch(
+                    "sys.argv", [*args, "--proof-completion"]):
+                self.assertEqual(0, runner.main())
+                report, = report_dir.glob("*-proof-completion-qwen4-xhigh.md")
+                text = report.read_text(encoding="utf-8")
+                self.assertIn("Qwen/Qwen4-35B-A3B", text)
+                self.assertIn("xhigh", text)
+                self.assertIn("84", text)
+                self.assertIn("48", text)
+                self.assertIn("2 identical Sketches", text)
+                self.assertEqual(0, runner.main())
+                self.assertNotIn("| Completion | 2 |", report.read_text(encoding="utf-8"))
+            self.assertTrue(all(file.read_bytes() == data for file, data in snapshot.items()))
+            self.assertEqual(2, activity["sketch"])
+            self.assertEqual(2, activity["complete"])
+            chats = [payload for path, payload in state["calls"] if path == "/v1/chat/completions"]
+            self.assertEqual(2, len(chats))
+            for payload in chats:
+                self.assertEqual("xhigh", payload["chat_template_kwargs"]["reasoning_effort"])
+                self.assertEqual("Qwen/Qwen4-35B-A3B", payload["model"])
+            results = read_jsonl(base / "proof-completion-qwen4-xhigh" / "verified.jsonl")
+            self.assertNotIn("PRIVATE_REASONING", str(results))
+            self.assertTrue(all(row["verified"] for row in results))
+            with patch.object(completion_config, "DEFAULT_PROFILE", str(state["profile_path"])), patch(
+                    "sys.argv", [*args, "--count", "3", "--proof-completion"]):
+                self.assertEqual(0, runner.main())
+            self.assertEqual(3, activity["complete"])
+            self.assertEqual(3, activity["sketch"])
+            # The baseline ran twice. The completion arm only added one search.
+            self.assertEqual(5, activity["search"])
 
     def test_batches_async_requests_and_reports_and_resumes_failures(self):
         activity, requested = Counter(), []
@@ -167,9 +343,13 @@ class SampledEvaluationTests(unittest.TestCase):
 
                 self_site = options.get("completion_site")
                 if self_site:
-                    self_test.assertEqual("using h by assumption", sketch)
                     self_test.assertEqual(["True"], self_site["goals"])
+                    if sketch == "by simp":
+                        return {"success": True, "target_closed": True, "step_results": [],
+                                "isabelle_proof": "proof -\n show True by simp\nqed", "import_resolution": imports}
+                    self_test.assertEqual("using h by assumption", sketch)
                     return {"success": False, "target_closed": False,
+                            "completion_feedback": {"line": "1", "command": "using h", "goals": ["True"]},
                             "failure_category": "sketch_step_failure", "error": "Undefined fact h"}
                 self_test.assertEqual("by simp", sketch)
                 return {"success": True, "target_closed": True, "isabelle_proof": sketch,
@@ -178,6 +358,13 @@ class SampledEvaluationTests(unittest.TestCase):
         @asynccontextmanager
         async def api(config):
             async def generate(*, system_prompt, user_prompt):
+                if "REJECTED LOCAL PROOF" in user_prompt:
+                    activity["feedback_repair"] += 1
+                    self.assertIn("REJECTED LOCAL PROOF\nusing h by assumption", user_prompt)
+                    self.assertNotIn("PRIVATE_THINKING", user_prompt)
+                    self.assertIn("Undefined fact h", user_prompt)
+                    # Exercise full fallback on the first run, then success on the staged run.
+                    return "using h by assumption" if activity["feedback_repair"] == 1 else "by simp"
                 if "EXACT COMMAND TO REPLACE" in user_prompt:
                     activity["local"] += 1
                     self.assertIn("OPEN ISABELLE SUBGOALS AT THE REPLACEMENT BOUNDARY\nTrue", user_prompt)
@@ -214,13 +401,13 @@ class SampledEvaluationTests(unittest.TestCase):
                 self.assertEqual(0, runner.main())
             self.assertEqual(0, activity["complete"])
 
-            with patch("sys.argv", [*argv, "--proof-completion"]):
+            with patch("sys.argv", [*argv, "--proof-completion", "--completion-llm-config", "sketch"]):
                 self.assertEqual(0, runner.main())
                 self.assertEqual(0, runner.main())  # cached checked completion
             self.assertEqual(1, activity["sketch"])
-            self.assertEqual(2, activity["complete"])
+            self.assertEqual(3, activity["complete"])
 
-            with patch("sys.argv", [*argv, "--proof-completion", "--staged", "--no-resume"]):
+            with patch("sys.argv", [*argv, "--proof-completion", "--completion-llm-config", "sketch", "--staged", "--no-resume"]):
                 self.assertEqual(0, runner.main())
 
         output = self.work / "context_helpers" / "sampled" / "n1-seed-8" / "expand"
@@ -237,13 +424,18 @@ class SampledEvaluationTests(unittest.TestCase):
                          [row["status"] for row in result["proof_completion"]["attempts"]])
         self.assertEqual(2, activity["sketch"])
         self.assertEqual(2, activity["local"])
-        self.assertEqual(2, activity["full"])
+        self.assertEqual(["local", "feedback_repair"],
+                         [a["scope"] for a in result["proof_completion"]["attempts"]])
+        self.assertEqual(2, activity["feedback_repair"])
+        self.assertEqual(1, activity["full"])
         reports = list(report_dir.glob("*-proof-completion.md"))
         self.assertEqual(2, len(reports))
         for report in reports:
             contents = report.read_text(encoding="utf-8")
             self.assertIn("Verified by native search **0/1**", contents)
             self.assertIn("LLM completion verified **1/1**", contents)
+            closed = 1 if "staged" in report.name else 0
+            self.assertIn(f"Feedback Repair closed **{closed}/1**", contents)
 
     def test_failure_report_preserves_context_api_and_proof_diagnostics(self):
         output = self.work / "expand"
@@ -280,6 +472,26 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertIn("after sketch line 31", verification)
         self.assertIn("HTTP 429 (rate limit or quota)", verification)
         self.assertNotIn("Angles.thy", verification)
+
+    def test_failure_report_distinguishes_the_original_timeout_and_repair_diagnostics(self):
+        path = self.work / "failure" / "review.md"
+        row = {"verified": False, "failure_category": "timeout", "failed_phase": "reconstruction",
+               "target": ["hundred-theorems", 49, "topic", "Cayley_Hamilton"],
+               "failure_detail": {"reason": "No reconstruction", "stage": "prove",
+                                  "timeout_kind": "reconstruction_timeout", "line": 12,
+                                  "sketch_excerpt": "sledgehammer", "goal": "D 0 * A = E"},
+               "proof_completion": {"trigger": "hammer_timeout", "initial_failure": {"sketch_line": 2},
+                                    "attempts": [{"scope": "local", "status": "local_closed",
+                                                  "sketch_line": 2, "next_sketch_line": 12},
+                                                 {"scope": "feedback_repair", "status": "failed",
+                                                  "stage": "isabelle", "error": "Undefined fact h"},
+                                                 {"scope": "full", "status": "failed", "stage": "isabelle",
+                                                  "error": "failed command: have constant\\nType unification failed"}]}}
+        write_failure_report(path, output=self.work, total=1, outcomes=[row])
+        report = path.read_text(encoding="utf-8")
+        for value in ("sketch line 12", "hammer_timeout", "reconstruction_timeout", "advanced to line 12",
+                      "Undefined fact h", "Type unification failed", "D 0 * A = E"):
+            self.assertIn(value, report)
 
 
 class OverlapSchedulingTests(unittest.IsolatedAsyncioTestCase):

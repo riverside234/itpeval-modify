@@ -15,14 +15,15 @@ from ..babel_formal_pipeline.v2_dsp.prove import check_sketch, verification_cach
 
 
 def generate_and_prove(*, sketch_options, config, parallel, prepared_native, expected, output_path,
-                       proof_completion=None):
+                       proof_completion=None, cached_results=None):
     plan = plan_parallel(config, **parallel)
     config = replace(config, threads=plan.threads_per_worker)
     print("Native proof parallelism: " + json.dumps(plan.metadata()), flush=True)
 
     mode, resume = sketch_options["sketch_source"], sketch_options["resume"]
     backend, factory = prepared_native
-    completed = verification_cache(output_path, mode, resume=resume)
+    completed = (cached_results if cached_results is not None and resume
+                 else verification_cache(output_path, mode, resume=resume))
     check = partial(check_sketch, config=config, backend=backend, native_factory=factory,
                     results_dir=str(output_path.parent), sketch_source=mode, completed=completed,
                     proof_completion=proof_completion)

@@ -30,6 +30,26 @@ from ...context_helpers.prompts import direct_prompt_version
 DEFAULT_OUTPUT = native_output_path(None, results_dir=RESULTS_DIR, filename="sketches.jsonl", mode="draft")
 
 
+def sketch_identity(record, mode, prompt_sha, model_metadata, sample_idx, *, input_fingerprint):
+    return fingerprint({
+        **envelope(mode), "target": key(record),
+        "input": input_fingerprint, "prompt": prompt_sha,
+        "model": model_metadata, "sample_idx": sample_idx,
+        "sketch_validator_version": SKETCH_VALIDATOR_VERSION,
+        "draft_provenance": draft_provenance(record) if mode == "draft" else None,
+    })
+
+
+def completed_generation(row, *, keep_rejections=False):
+    if row.get("pipeline") != "v2-dsp" or row.get("sketch_validator_version") != SKETCH_VALIDATOR_VERSION:
+        return False
+    if row.get("sketch_error"):
+        # A visible model answer rejected by the validator is a real sample.
+        # Transport failures have no answer and may be retried.
+        return keep_rejections and bool(row.get("sketch_response_content"))
+    return bool(row.get("isabelle_sketch"))
+
+
 def validate_sketch_concurrency(concurrency, config):
     if type(concurrency) is not int or concurrency < 1:
         raise ValueError("sketch concurrency must be a positive integer")
@@ -118,7 +138,8 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
                       expected_source: str = "babel-formal", llm_config=None,
                       default_output: str = DEFAULT_OUTPUT, sketch_source: str = "draft",
                       results_dir: str = RESULTS_DIR, concurrency: int = 1,
-                      worker_limit: int | None = None, on_sketch_ready=None) -> int:
+                      worker_limit: int | None = None, on_sketch_ready=None,
+                      keep_rejections: bool = False) -> int:
     """Generate sketches and optionally await a consumer after each saved sample."""
     if samples < 1:
         raise ValueError("samples must be positive")
@@ -167,8 +188,7 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
         output.write_text("", encoding="utf-8")
     previous = read_jsonl(output_path) if resume and output.is_file() else []
     completed = {(row.get("sketch_fingerprint"), row.get("sketch_prompt_version")): row
-                 for row in previous if row.get("pipeline") == "v2-dsp" and row.get("isabelle_sketch")
-                 and not row.get("sketch_error") and row.get("sketch_validator_version") == SKETCH_VALIDATOR_VERSION}
+                 for row in previous if completed_generation(row, keep_rejections=keep_rejections)}
     latest_sample = {(key(row), row["sample_idx"]): row for row in previous}
     model_metadata = config.to_metadata()
     written = 0
@@ -204,13 +224,8 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
                 metadata, prompt, digest, input_error = {}, None, "", str(exc)
             sample_version = direct_prompt_version(record, version)
             for sample_idx in range(samples):
-                identity = fingerprint({
-                    **envelope(sketch_source), "target": key(record),
-                    "input": metadata.get("input_fingerprint"), "prompt": digest,
-                    "model": model_metadata, "sample_idx": sample_idx,
-                    "sketch_validator_version": SKETCH_VALIDATOR_VERSION,
-                    "draft_provenance": draft_provenance(record) if sketch_source == "draft" else None,
-                })
+                identity = sketch_identity(record, sketch_source, digest, model_metadata, sample_idx,
+                                           input_fingerprint=metadata.get("input_fingerprint"))
                 generation = (identity, sample_version)
                 if not input_error and generation in completed:
                     saved = completed[generation]

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import checker, proof_completion
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import proof_completion_summary
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
 
@@ -28,6 +29,10 @@ class CompletionTests(unittest.TestCase):
                                    timeout_scope="candidate", command="by (metis a)")])
         self.proof = self.second["proof_before"] + "by assumption" + end
         self.closed = dict(success=True, target_closed=True, step_results=[], isabelle_proof=self.proof)
+        self.rejected = dict(success=False, target_closed=False, failure_category="sketch_step_failure",
+                             error="Undefined fact bad", completion_feedback={
+                                 "line": "2", "command": "using bad", "goals": ["Q"],
+                                 "assumptions": ["inner_premise"], "chained_facts": ["inner_fact"]})
         self.native = Mock()
         self.checker = checker.Checker(DspConfig(), native_factory=lambda _: self.native)
         self.checker.directory = Mock(return_value=Path("unused"))
@@ -72,6 +77,80 @@ class CompletionTests(unittest.TestCase):
         prompt = self.completion._generate.call_args.args[0].user_prompt
         self.assertIn("FAILED SKETCH COMMAND AT LINE 6", prompt)
         self.assertIn(self.second["proof_before"].strip(), prompt)
+
+    def test_feedback_restarts_at_original_site_and_keeps_the_repair_for_the_next_gap(self):
+        self.native.request.side_effect = [self.initial, self.rejected, self.later, self.closed]
+        self.completion._generate.side_effect = [
+            "<think>private text</think>proof -\n using bad\n show P by simp\nqed",
+            "using h by assumption", "by assumption"]
+        result = self.check()
+        self.assertTrue(result["verified"], result["verify_error"])
+        attempts = result["proof_completion"]["attempts"]
+        self.assertEqual([("local", "failed"), ("feedback_repair", "local_closed"), ("local", "verified")],
+                         [(x["scope"], x["status"]) for x in attempts])
+        _, first, retry, later = self.native.request.call_args_list
+        self.assertEqual(first.kwargs["completion_site"], retry.kwargs["completion_site"])
+        self.assertNotEqual(first.kwargs["directory"], retry.kwargs["directory"])
+        self.assertIn("using h by assumption", later.kwargs["completion_site"]["proof_before"])
+        prompts = [call.args[0].user_prompt for call in self.completion._generate.call_args_list]
+        for text in ("REJECTED LOCAL PROOF\nproof -", "Undefined fact bad", "FAILED LINE IN THE REJECTED PROOF\n2",
+                     "FAILED COMMAND IN THE REJECTED PROOF\nusing bad", "BOUNDARY\nP",
+                     "SUBGOALS AT FAILURE (diagnostic only)\nQ", "inner_fact", "inner_premise"):
+            self.assertIn(text, prompts[1])
+        self.assertNotIn("private text", str(prompts) + str(result))
+        self.assertNotIn("Undefined fact bad", prompts[2])
+        self.assertEqual({"attempted": 1, "closed": 1}, proof_completion_summary([result])["feedback_repair"])
+
+    def test_one_repair_then_one_full_with_latest_error_and_time_reserved(self):
+        self.native.request.side_effect = [
+            self.initial, self.rejected, {**self.rejected, "error": "Failed to apply rule"}, self.closed]
+        clock = Mock()
+        clock.monotonic.return_value = 100.0
+
+        def generate(prompt, deadline):
+            if "REJECTED LOCAL PROOF" in prompt.user_prompt:
+                self.assertEqual(260.0, deadline)
+                return "by (rule bad)"
+            if "EXACT COMMAND TO REPLACE" in prompt.user_prompt:
+                self.assertEqual(250.0, deadline)
+                clock.monotonic.return_value = 120.0
+                return "using bad by assumption"
+            self.assertIn("LOCAL COMPLETION DIAGNOSTIC\nFailed to apply rule", prompt.user_prompt)
+            self.assertEqual(400.0, deadline)
+            return "by assumption"
+
+        self.completion._generate.side_effect = generate
+        with patch.object(checker, "time", clock), patch.object(proof_completion, "time", clock):
+            result = self.check()
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual(["local", "feedback_repair", "full"],
+                         [a["scope"] for a in result["proof_completion"]["attempts"]])
+        self.assertIsNone(self.native.request.call_args.kwargs["completion_site"])
+        self.assertEqual({"attempted": 1, "closed": 0}, proof_completion_summary([result])["feedback_repair"])
+
+    def test_validator_error_allows_one_correction_and_still_rejects_placeholders(self):
+        self.completion._generate.side_effect = ["by sorry", "sledgehammer", "by assumption"]
+        self.native.request.side_effect = [self.initial, self.closed]
+        result = self.check()
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual(2, self.native.request.call_count)
+        self.assertIn("VALIDATOR DIAGNOSTIC", self.completion._generate.call_args_list[1].args[0].user_prompt)
+        self.assertEqual(["validation", "validation", "isabelle"],
+                         [a["stage"] for a in result["proof_completion"]["attempts"]])
+
+    def test_repair_can_be_disabled_without_disabling_full_completion(self):
+        self.checker.config = DspConfig(feedback_repair_enabled=False)
+        self.native.request.side_effect = [self.initial, self.rejected, self.closed]
+        result = self.check()
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual(["local", "full"], [a["scope"] for a in result["proof_completion"]["attempts"]])
+
+    def test_no_feedback_after_inference_error(self):
+        self.completion._generate.side_effect = [RuntimeError("API unavailable"), "by assumption"]
+        self.native.request.side_effect = [self.initial, self.closed]
+        result = self.check()
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual(["local", "full"], [a["scope"] for a in result["proof_completion"]["attempts"]])
 
     def test_repeated_site_never_loops(self):
         self.later["completion_site"] = self.first
