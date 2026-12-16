@@ -1,6 +1,6 @@
 # hundred-theorems · expand · native search
 
-Seed **42** · **99/99** sampled · Elapsed time **64.9 s** this invocation
+Seed **42** · **99/99** sampled · Elapsed time **42.1 s** this invocation
 
 Verified **0/99 (0.0%)** · Failed **99** · Blocked before Sketch **99**
 
@@ -14,13 +14,13 @@ Verified **0/99 (0.0%)** · Failed **99** · Blocked before Sketch **99**
 ## Work this invocation
 
 - Reused 0 contexts, 0 Sketches and 0 proof results. Checked 0 Sketches.
-- Sketch model `gpt-6.1-terra` (api, high, concurrency 24)
+- Sketch model `gpt-6.1-terra` (api, high, concurrency 5)
 
 | Stage | Attempts | Input tokens | Output tokens | Usage reported |
 |---|---:|---:|---:|---:|
 | Sketch | 0 | 0 | 0 | 0/0 |
 
-- Schedule **staged** with a shared limit of 55 workers
+- Schedule **staged** with a shared limit of 60 workers
 - Isabelle context worker limit 40
 - Sketch prompt `hundred_theorems_dsp_isabelle2026_direct_p10_expand_p1`
 - Source helper proofs 250 across 70 targets
