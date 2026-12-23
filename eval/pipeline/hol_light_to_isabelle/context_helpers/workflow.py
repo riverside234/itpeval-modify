@@ -146,7 +146,7 @@ def export_selected(prepared, helper_config, dataset):
         try:
             if report["status"] == "failed":
                 raise SelectionFailure(report["failure_category"], report["error"])
-            row = export_record(raw, expected_source=dataset.source, sketch_source=MODE)
+            row = export_record(raw, expected_source=dataset.source, sketch_source=dataset.sketch_source)
             prompt = dataset.prompt(row)
             report["prompt_chars"] = len(prompt.system_prompt) + len(prompt.user_prompt)
             if report["prompt_chars"] > helper_config.max_prompt_chars:
@@ -155,8 +155,8 @@ def export_selected(prepared, helper_config, dataset):
         except ValueError as exc:
             mark_failure(report, getattr(exc, "category", "input_error"), exc)
             blocked[key(raw)] = {"failure_category": report["failure_category"], "error": report["error"]}
-            row = {**clean_record(raw, MODE), **envelope(MODE), "input_error": report["error"],
-                   "failure_category": report["failure_category"]}
+            row = {**clean_record(raw, dataset.sketch_source), **envelope(dataset.sketch_source),
+                   "input_error": report["error"], "failure_category": report["failure_category"]}
         exported.append(row)
         reports.append(report)
     return exported, reports, blocked
@@ -166,12 +166,12 @@ def verification_directory(output, proof_completion):
     return output / "proof-completion" if proof_completion else output
 
 
-def check_outputs(output, arm, *, expected_source=None, proof_completion=False):
+def check_outputs(output, arm, *, expected_source=None, proof_completion=False, sketch_source=MODE):
     for path in (output / "inputs.jsonl", output / "sketches.jsonl",
                  verification_directory(output, proof_completion) / "verified.jsonl"):
         if path.is_file():
             previous = read_jsonl(path)
-            validate_artifacts(previous, MODE)
+            validate_artifacts(previous, sketch_source)
             if expected_source is not None:
                 require_source(previous, expected_source)
             if any(row.get("metadata", {}).get("context_experiment", {}).get("arm") != arm for row in previous):
@@ -212,6 +212,8 @@ def save_outcomes(output, results, reports, *, arm, settings_sha, sample_cache=N
             "hammer_calls": (result.get("search_summary") or {}).get("hammer_attempts", 0),
             "reconstructions": (result.get("search_summary") or {}).get("reconstruction_attempts", 0),
         }
+        if "draft" in report:
+            outcome["draft"] = report["draft"]
         if sample_cache is not None:
             outcome.update(sample_cache.provenance(identity))
             outcome["context_reused"] = report.get("context_reused", False)
@@ -276,7 +278,11 @@ def compare_arms(root, *, proof_completion=False):
 
 def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect_only,
                    native_config=None, llm=None, parallel=None, resume=True, sketch_concurrency=1,
-                   overlap=False, proof_completion=False, completion=None, sample_cache=None):
+                   overlap=False, proof_completion=False, completion=None, sample_cache=None, draft=None):
+    """Prepare the contexts, generate the Sketches and check them.
+
+    With a Draft stage, the Sketch requests hold its mathematical Drafts in place of the HOL Light text.
+    """
     if not records:
         raise ValueError("no matching extraction records")
     if completion is not None and not proof_completion:
@@ -287,6 +293,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         # Sampled comparisons own all their files, including inputs and Sketch history.
         output = proof_output
     dataset = dataset_for(records[0])
+    sketch, label = (dataset, arm) if draft is None else (draft.dataset, draft.arm)
     require_source(records, dataset.source)
     if any(row.get("pipeline") or row.get("metadata", {}).get("context_experiment")
            or has_dependency_context(row) or BUNDLE_FIELD in row for row in records):
@@ -299,7 +306,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         raise ValueError("native fact inspection requires a native configuration")
     if not inspect_only:
         validate_sketch_concurrency(sketch_concurrency, llm)
-        check_outputs(output, arm, expected_source=dataset.source,
+        check_outputs(output, label, expected_source=dataset.source, sketch_source=sketch.sketch_source,
                       proof_completion=proof_completion and sample_cache is None)
     prepared = prepare_records(records, helper_config, arm=arm, dataset_root=dataset_root)
     setup_s, prepared_native, plan = 0.0, None, None
@@ -307,9 +314,11 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         plan = plan_parallel(native_config, **parallel)
         prepared_native, setup_s = check_native(
             prepared, arm=arm, config=native_config, plan=plan, output=output, sample_cache=sample_cache)
-    exported, reports, blocked = export_selected(prepared, helper_config, dataset)
+    if draft is not None:
+        draft.run(prepared)
+    exported, reports, blocked = export_selected(prepared, helper_config, sketch)
     write_jsonl(output / ("inspection.jsonl" if inspect_only else "selection.jsonl"), reports)
-    summary = {"version": VERSION, "dataset": dataset.source, "arm": arm, "inspect_only": inspect_only,
+    summary = {"version": VERSION, "dataset": dataset.source, "arm": label, "inspect_only": inspect_only,
                "targets": len(records),
                "blocked_targets": len(blocked), "selection_failures": dict(Counter(
                    failure["failure_category"] for failure in blocked.values())), "native_setup_s": setup_s}
@@ -328,7 +337,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
     cached_results = None
     if sample_cache is not None and prepared_native is not None:
         cached_results = sample_cache.restore(
-            exported, reports, dataset, llm, replace(native_config, threads=plan.threads_per_worker),
+            exported, reports, sketch, llm, replace(native_config, threads=plan.threads_per_worker),
             prepared_native[0], completion)
         summary["reuse"] = {"contexts": sample_cache.context_hits,
                             "sketches": len(sample_cache.sketch_sources), "proofs": len(cached_results)}
@@ -338,8 +347,8 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
     sketch_options = dict(
         input_path=str(inputs), output_path=str(sketches), samples=1, resume=resume,
         keep_rejections=sample_cache is not None,
-        llm_config=llm, blocked_targets=blocked, sketch_source=MODE, expected_source=dataset.source,
-        prompt_builder=dataset.prompt, prompt_version=dataset.prompt_version, concurrency=sketch_concurrency)
+        llm_config=llm, blocked_targets=blocked, sketch_source=sketch.sketch_source, expected_source=dataset.source,
+        prompt_builder=sketch.prompt, prompt_version=sketch.prompt_version, concurrency=sketch_concurrency)
     overlapping = overlap and llm.backend == "api" and prepared_native is not None
     if overlapping:
         written, results, proof_plan = generate_and_prove(
@@ -352,14 +361,14 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         results = prove_sketches(
             config=native_config, input_path=str(sketches), output_path=str(verified), prove_output=None,
             resume=resume, expected=exported, expected_samples=1, results_dir=str(proof_output),
-            sketch_source=MODE, expected_source=dataset.source, prepared_native=prepared_native,
+            sketch_source=sketch.sketch_source, expected_source=dataset.source, prepared_native=prepared_native,
             proof_completion=completion, cached_results=cached_results, **parallel)
     schedule = "overlap" if overlapping else "staged"
     # A cold baseline can create the HOL heap during setup. Pair on release,
     # sources, worker code and configuration rather than the pre-build heap list.
     backend = {name: value for name, value in prepared_native[0].items()
                if name not in {"backend_fingerprint", "session_heaps_sha256"}} if prepared_native else None
-    settings = [dataset.prompt_version, llm.to_metadata(), native_config.__dict__, parallel, backend,
+    settings = [sketch.prompt_version, llm.to_metadata(), native_config.__dict__, parallel, backend,
                 helper_config.max_prompt_chars]
     if sketch_concurrency != 1:
         settings.append({"sketch_concurrency": sketch_concurrency})
@@ -372,7 +381,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         summary["feedback_repair_enabled"] = native_config.feedback_repair_enabled
         summary["completion_timeout_s"] = native_config.proof_completion_timeout_s
     settings = fingerprint(settings)
-    save_outcomes(proof_output, results, reports, arm=arm, settings_sha=settings, sample_cache=sample_cache)
+    save_outcomes(proof_output, results, reports, arm=label, settings_sha=settings, sample_cache=sample_cache)
     if sample_cache is None:
         compare_arms(output.parent, proof_completion=proof_completion)
     summary.update(new_sketch_rows=written, verified=sum(row["verified"] for row in results),

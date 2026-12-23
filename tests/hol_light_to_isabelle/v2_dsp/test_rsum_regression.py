@@ -210,16 +210,23 @@ class RsumRegressionTests(unittest.TestCase):
         row = checker.verification_input({**self.cases[0].record,'failed_obligation':{'error':'old'}}, 'hol-light-proof')
         self.assertNotIn('failed_obligation', row)
 
-    def test_both_prompt_modes_require_explicit_nonlinear_and_sum_reasoning(self):
+    def test_both_prompt_modes_carry_the_general_rules(self):
         direct = build_direct_sketch_prompt(self.cases[0].record)
         draft_row = {**self.records[0], 'formal_statement':self.records[0]['isabelle_statement'],
                      'draft':'Apply the triangle inequality and bound each scaled summand.',
                      'informal_proof':'Apply the triangle inequality and bound each scaled summand.'}
         draft = build_sketch_prompt(draft_row)
         for prompt in (direct, draft):
-            for phrase in ('product of two variable quantities is nonlinear', 'sum monotonicity', "scalar's sign",
-                           'Never use nlinarith', 'rule method resolves', 'before expanding scalar norms',
-                           'bare sledgehammer is not a complete proof body'):
+            for phrase in ('bare sledgehammer is not a complete proof body',
+                           # What Isabelle never repairs, and names that do not exist there.
+                           'rejects it at the first step that fails', 'leave a gap instead of guessing',
+                           'Tactics of other provers do not exist', 'Never use nlinarith', 'rule method resolves',
+                           # Claims that mean what was intended.
+                           'types each claim on its own', 'Give a type to every variable',
+                           'have takes no fixes, assumes or shows', 'must not be an Isabelle keyword',
+                           # Steps that search cannot find alone.
+                           'case splits, inductions or witnesses', 'sum_mono', 'derivative_eq_intros',
+                           'linarith treats each product as one unknown', 'sign conditions'):
                 self.assertIn(phrase, prompt.system_prompt)
 
     def test_hundred_single_worker_batch_prepares_exact_import_heaps(self):

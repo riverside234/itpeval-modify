@@ -1,12 +1,16 @@
 """Concise, paired results and the incremental cost of one invocation."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from statistics import median
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import repo_path
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import write_bytes
 
+from .direct_translation import ARM as ITPEVAL_ARM
 from .failure_report import category_of, target_label
+
+USAGE_HEADER = ["| Stage | Attempts | Input tokens | Input from cache | Output tokens | Usage reported |",
+                "|---|---:|---:|---:|---:|---:|"]
 
 
 def _usage(name, requests):
@@ -24,32 +28,92 @@ def _usage(name, requests):
             f"| {known}/{len(requests)} |")
 
 
+def _medians(*stages):
+    timings = []
+    for name, rows, field in stages:
+        seconds = [row[field] for row in rows if row.get(field) is not None]
+        if seconds:
+            timings.append(f"{name} {median(seconds):.1f} s")
+    return ["", "Median per target for new work — " + ", ".join(timings) + "."] if timings else []
+
+
 def _cost(outcomes, summary, llm, concurrency):
+    all_drafts = [r["draft"] for r in outcomes if "draft" in r]
+    drafts = [draft for draft in all_drafts if draft["requested"]]
     sketches = [r for r in outcomes if r["sketch_requested"]]
     checks = [r for r in outcomes if not r.get("proof_reused_from") and r.get("sketch_sha256")]
     attempts = [a for row in checks for a in row.get("proof_completion", {}).get("attempts", ())]
     reuse = summary.get("reuse", {})
+    reused_drafts = f"{len(all_drafts) - len(drafts)} Drafts, " if all_drafts else ""
     lines = ["## Work this invocation", "",
-             f"- Reused {reuse.get('contexts', 0)} contexts, {reuse.get('sketches', 0)} Sketches "
+             f"- Reused {reuse.get('contexts', 0)} contexts, {reused_drafts}{reuse.get('sketches', 0)} Sketches "
              f"and {reuse.get('proofs', 0)} proof results. Checked {len(checks)} Sketches.",
-             f"- Sketch model `{llm.model}` ({llm.backend}, {llm.reasoning_effort}, concurrency {concurrency})"]
+             f"- {'Draft and Sketch' if all_drafts else 'Sketch'} model `{llm.model}` "
+             f"({llm.backend}, {llm.reasoning_effort}, concurrency {concurrency})"]
     profile = summary.get("completion_profile")
     if profile:
         model = profile["model"]
         lines.append(f"- Completion model `{model['model']}` ({model['provider']}, "
                      f"{model['reasoning_effort']}, concurrency {profile['concurrency']})")
-    lines += ["", "| Stage | Attempts | Input tokens | Input from cache | Output tokens | Usage reported |",
-              "|---|---:|---:|---:|---:|---:|", _usage("Sketch", sketches)]
+    lines += ["", *USAGE_HEADER]
+    if all_drafts:
+        lines.append(_usage("Draft", [draft["usage"] for draft in drafts]))
+    lines.append(_usage("Sketch", sketches))
     if profile:
         lines.append(_usage("Completion", [(a.get("response") or {}).get("usage") or {} for a in attempts]))
-    timings = []
-    for field, cohort, name in (("sketch_s", sketches, "Sketch"), ("verify_s", checks, "verification including completion")):
-        seconds = [r[field] for r in cohort if r.get(field) is not None]
-        if seconds:
-            timings.append(f"{name} {median(seconds):.1f} s")
-    if timings:
-        lines += ["", "Median per target for new work — " + ", ".join(timings) + "."]
+    return lines + _medians(("Draft", drafts, "seconds"), ("Sketch", sketches, "sketch_s"),
+                            ("verification including completion", checks, "verify_s"))
+
+
+def _translation_cost(outcomes, summary, llm, concurrency):
+    requests = [r for r in outcomes if r["translation_requested"]]
+    builds = [r for r in outcomes if r["built"]]
+    reused = sum("proof_reused_from" in r for r in outcomes)
+    return ["## Work this invocation", "",
+            f"- Reused {len(outcomes) - len(requests)} translations and {reused} Isabelle results. "
+            f"Built {len(builds)} theories.",
+            f"- Translation model `{llm.model}` ({llm.backend}, {llm.reasoning_effort}, concurrency {concurrency})",
+            "", *USAGE_HEADER, _usage("Translation", requests),
+            *_medians(("Translation", requests, "translation_s"), ("Isabelle build", builds, "verify_s")), "",
+            f"- Isabelle worker limit {summary['proof_parallelism']['workers']}, "
+            f"at most {summary['target_timeout_s']:g} s per theory",
+            f"- Prompt `{summary['prompt_version']}`"]
+
+
+def _translation_result(outcomes):
+    lines = ["", "A translation passes when Isabelle accepts the complete theory. As in ITPEval, nothing compares its "
+             "theorem with the reference statement."]
+    allowed = Counter(name for row in outcomes if row["verified"] for name in row["allowances"])
+    if allowed:
+        lines += ["", "Passes that used something ITPEval's own check does not allow — "
+                  + ", ".join(f"{name} ({number})" for name, number in allowed.most_common()) + "."]
     return lines
+
+
+def _translation_targets(outcomes):
+    lines = ["<details>", "<summary>Theorem results</summary>", "",
+             "| Theorem | Outcome | Translation | Isabelle build |", "|---|---|---|---|"]
+    for row in outcomes:
+        label = target_label(row["target"], {}).replace("|", "\\|")
+        result = "Pass" if row["verified"] else f"Fail (`{category_of(row)}`)"
+        build = "reused" if "proof_reused_from" in row else "new" if row["built"] else "—"
+        lines.append(f"| {label} | {result} | {'new' if row['translation_requested'] else 'reused'} | {build} |")
+    return [*lines, "", "</details>"]
+
+
+def _by_file(outcomes):
+    """The results of the sampled theorems of each file. A file is one topic of the dataset."""
+    files = defaultdict(list)
+    for row in outcomes:
+        files[row["target"][2]].append(row["verified"])
+    return files
+
+
+def _files(files):
+    lines = ["<details>", "<summary>File results</summary>", "", "| File | Theorems passed | Outcome |", "|---|---:|---|"]
+    lines += [f"| `{name}` | {sum(results)}/{len(results)} | {'Pass' if all(results) else 'Fail'} |"
+              for name, results in sorted(files.items())]
+    return [*lines, "", "</details>"]
 
 
 def _completion(summary, outcomes):
@@ -113,20 +177,21 @@ def _targets(outcomes):
     return [*lines, "", "</details>"]
 
 
-def write_report(path, *, sample, arm, output, duration, summary=None, outcomes=(), llm=None,
+def write_report(path, *, sample, sample_id, arm, output, duration, summary=None, outcomes=(), llm=None,
                  workers, concurrency, error=None):
-    count = sample["count"]
-    mode = "inspection" if summary and summary["inspect_only"] else (
+    count, direct = sample["count"], arm == ITPEVAL_ARM
+    mode = "inspection" if summary and summary["inspect_only"] else "direct translation" if direct else (
         "proof completion" if summary and "proof_completion" in summary else "native search")
+    # Reports with the same sample id cover the same theorems in the same order.
     lines = [f"# {sample['dataset']} · {arm} · {mode}", "",
-             f"Seed **{sample['seed']}** · **{count}/{sample['population']}** sampled · "
+             f"Seed **{sample['seed']}** · **{count}/{sample['population']}** sampled · Sample `{sample_id}` · "
              f"Elapsed time **{duration:.1f} s** this invocation", ""]
     excluded = sample.get("excluded")
     if excluded:
         lines += [f"The population leaves out {sum(excluded.values())} extracted targets, because Isabelle already "
                   f"loads their theory with its proofs ({', '.join(f'`{name}`' for name in sorted(excluded))}). "
                   "They cannot be checked in isolation.", ""]
-    failures = {}
+    failures, files = {}, _by_file(outcomes)
     if error:
         lines.append(f"**Run stopped.** {error}")
     elif summary["inspect_only"]:
@@ -134,27 +199,39 @@ def write_report(path, *, sample, arm, output, duration, summary=None, outcomes=
         failures = summary["selection_failures"]
     else:
         verified = sum(row["verified"] for row in outcomes)
-        lines.append(f"Verified **{verified}/{count} ({verified / count:.1%})** · "
-                     f"Failed **{count - verified}** · Blocked before Sketch **{summary['blocked_targets']}**")
-        if "proof_completion" in summary:
+        lines.append(f"{'Accepted by Isabelle' if direct else 'Verified'} **{verified}/{count} ({verified / count:.1%})** · "
+                     f"Failed **{count - verified}**"
+                     + ("" if direct else f" · Blocked before Sketch **{summary['blocked_targets']}**"))
+        passed = sum(map(all, files.values()))
+        lines += ["", f"Files passed **{passed}/{len(files)} ({passed / len(files):.1%})** · "
+                  "A file passes only if all theorems sampled from it pass."]
+        if direct:
+            lines += _translation_result(outcomes)
+        elif "proof_completion" in summary:
             lines += ["", *_completion(summary, outcomes)]
         failures = Counter(category_of(row) for row in outcomes if not row["verified"])
     if failures:
         lines += ["", "| Failure category | Targets |", "|---|---:|"]
         lines.extend(f"| {category} | {number} |" for category, number in Counter(failures).most_common())
     lines += ["", f"[Failure summary](failure/{path.name})"]
-    if summary and not summary["inspect_only"]:
+    if summary and not summary["inspect_only"] and direct:
+        lines += ["", *_translation_cost(outcomes, summary, llm, concurrency), "", *_files(files),
+                  "", *_translation_targets(outcomes)]
+    elif summary and not summary["inspect_only"]:
         lines += ["", *_cost(outcomes, summary, llm, concurrency),
                   "", f"- Schedule **{summary['schedule']}** with a shared limit of {workers} workers",
                   f"- Isabelle context worker limit {summary['context_parallelism']['workers']}"]
         if "proof_parallelism" in summary:
             lines.append(f"- Isabelle proof worker limit {summary['proof_parallelism']['workers']}")
+        versions = sorted({r["draft"]["prompt_version"] for r in outcomes if "draft" in r})
+        if versions:
+            lines.append("- Draft prompt " + ", ".join(f"`{v}`" for v in versions))
         versions = sorted({r["sketch_prompt_version"] for r in outcomes if r.get("sketch_prompt_version")})
         if versions:
             lines.append("- Sketch prompt " + ", ".join(f"`{v}`" for v in versions))
         if summary.get("completion_profile"):
             lines.append(f"- Completion prompt `{summary['completion_profile']['prompt_version']}`")
         lines.append(f"- Source helper proofs {summary['source_helpers']} across {summary['targets_with_source_helpers']} targets")
-        lines += ["", *_targets(outcomes)]
+        lines += ["", *_files(files), "", *_targets(outcomes)]
     lines += ["", f"Run artifacts under `{output.relative_to(repo_path('.')).as_posix()}`."]
     write_bytes(path, ("\n".join(lines) + "\n").encode("utf-8"))

@@ -41,19 +41,22 @@ def stop_reason(exc):
     return f"{type(exc).__name__}. {reason}"
 
 
+def request_failure(error, response):
+    """Describe a failed model request and name its HTTP status."""
+    status = (response or {}).get("status_code")
+    if status == 429:
+        return "API returned HTTP 429 (rate limit or quota)."
+    reason = diagnostic_excerpt(error)
+    return f"HTTP {status}. {reason}" if type(status) is int else reason
+
+
 def failure_detail(result, selection, obligation):
     if selection.get("status") == "failed":
-        return {"stage": "context", "reason": diagnostic_excerpt(selection.get("error"))}
+        return {"stage": selection.get("failed_stage", "context"), "reason": diagnostic_excerpt(selection.get("error"))}
 
     if result.get("sketch_error"):
         stage = "sketch_validation" if result.get("sketch_response_content") else "sketch"
-        reason = diagnostic_excerpt(result["sketch_error"])
-        status = (result.get("sketch_response") or {}).get("status_code")
-        if status == 429:
-            reason = "API returned HTTP 429 (rate limit or quota)."
-        elif type(status) is int:
-            reason = f"HTTP {status}. {reason}"
-        return {"stage": stage, "reason": reason}
+        return {"stage": stage, "reason": request_failure(result["sketch_error"], result.get("sketch_response"))}
 
     native_error = (result.get("native_search") or {}).get("error")
     step_error = obligation.get("error")

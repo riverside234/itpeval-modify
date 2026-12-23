@@ -1,6 +1,5 @@
 # Isabelle2026 native DSP backend (default)
 
-Sketch prompts explicitly prohibit `nlinarith` in both direct and saved-Draft modes.
 Native defaults and supplied configs use `hammer_timeout_s=60`,
 `preplay_timeout_s=20`, `step_timeout_s=20`, and `reconstruction_timeout_s=60`. The optional heuristic allowance
 is therefore 40 seconds per gap. Explicit settings in a lab `.local.json` take
@@ -38,6 +37,33 @@ available with `--drafts` (which selects Draft mode) or `--sketch-source draft`.
 API and Qwen/vLLM inference are unchanged. Generic `--input` paths default to
 direct; old saved Draft artifacts need the explicit Draft mode. Low-level Python
 API defaults remain compatible with existing callers.
+
+## Sketch rules
+
+The Sketch prompt describes kinds of mistakes, not single proofs. Its rules come
+from the 60-target Hundred Theorems run with seed 42, where 34 targets were
+verified. The 26 failures form three groups:
+
+| What went wrong | Targets | Section of the prompt |
+|---|---|---|
+| The proof stops where search never helps: a tactic of another prover, a guessed fact, a malformed local statement, a keyword as label, a wrong instantiation, or a case premise assumed again | 10 | How the proof is checked; Context, methods and facts |
+| The claim says something else than intended, because its type stays open or a bound variable hides an outer one | 8 | Statements and types |
+| The gap needs more than one small step: equality of sets or functions, sums, derivatives, limits, or a recursive function | 8 | What to leave to search |
+
+Length makes all three more likely. The failed Sketches have a median of 119
+lines, and the original Isabelle proofs of the same targets have 22. The earlier
+prompt asked for one claim per source step and a local proof of each helper. The
+Sketch now uses an Isabelle fact where one gives the step, and leaves a gap for a
+helper that the theory probably contains. Search sees the whole preceding theory,
+including lemmas that the prompt does not show.
+
+When you add a rule, name the kind of mistake and not the theorem. A unit test
+checks that no rule names a target and that the rules stay short.
+
+The Sketch prompt for a saved Draft uses the same rules. Only the section about
+the HOL Light source differs, because a Draft takes its place. The
+[Draft experiment](../../../../sampled_evaluation/README.md#comparison-experiments)
+compares the two.
 
 ## Verification
 

@@ -50,6 +50,7 @@ class SourceIndex:
         self.text = text
         self.bindings = defaultdict(list)
         self.loads = []
+        self.commands = []  # Spans of the phrases that bind no name, such as needs "..." and prioritize_real().
         self.opaque_phrases = []
         if len(text) > config.max_source_chars:
             raise SelectionFailure("source_scan_limit", "HOL Light file exceeds max_source_chars")
@@ -62,6 +63,7 @@ class SourceIndex:
                 self.loads.append({"command": head.text, "path": literal, "offset": head.start,
                                    "status": "unresolved_load" if literal else "unsupported_load"})
             if head.text != "let":
+                self.commands.append((head.start, phrase[-1].end))
                 continue
             equal = next((i for i, item in enumerate(phrase) if item.text == "="), None)
             if equal is None:

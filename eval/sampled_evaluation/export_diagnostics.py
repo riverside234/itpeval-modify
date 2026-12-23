@@ -22,8 +22,8 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import key
 DEFAULT_DIR = "eval-res/failure"
 STATEMENT_FIELDS = ("isabelle_statement", "isabelle_proof_prefix", "hol_light_statement")
 RESULT_FIELDS = ("sketch_prompt_version", "sketch_error", "failure_category", "isabelle_sketch",
-                 "search_summary", "verify_duration_seconds")
-FAILURE_FIELDS = ("hol_light_proof", "failed_obligation", "proof_completion")
+                 "isabelle_translation", "search_summary", "verify_duration_seconds")
+FAILURE_FIELDS = ("hol_light_proof", "draft", "failed_obligation", "proof_completion")
 STEP_FIELDS = ("mode", "line", "source_state", "duration_seconds", "timeout_scope", "repair_reason", "command")
 COMMAND_CHARS = 2000
 ERROR_CHARS = 3000

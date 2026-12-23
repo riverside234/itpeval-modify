@@ -10,7 +10,8 @@ from .source_loads import LoadCatalog, LoadTimeline, Location
 from .vocabulary import source_vocabulary
 
 
-def _proof_words(proof):
+def proof_words(proof):
+    """Return the OCaml words of a proof, and those that can be local names in it."""
     items = tokens(proof)
     # Conservative for simple let/function patterns. Suppress a possible local
     # binding throughout this proof fragment rather than attributing it globally.
@@ -73,7 +74,7 @@ def walk(source, config, *, catalog=None):
     references = {}
     while pending:
         parent, depth = pending.popleft()
-        words, local = _proof_words(parent.binding.proof)
+        words, local = proof_words(parent.binding.proof)
         names = [name for name in words if name in known]
         names.extend(name for name in words if name not in known and name not in local
                      and name.isupper() and "_" in name and not name.endswith("_TAC"))

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 from eval.pipeline.inference.config import (
     DEFAULT_DRAFT_MODEL, DEFAULT_REASONING_EFFORT, ReasoningEffort,
     InferenceConfig as DraftModelConfig, resolve_config as resolve_model_config,
@@ -44,3 +47,37 @@ def async_draft_model(config: DraftModelConfig):
     """Load the same API profile and credentials for an async Sketch batch."""
     _ensure_loaded()
     return async_api_generator(config)
+
+
+async def _send_all(jobs, config, concurrency, finish):
+    slots = asyncio.Semaphore(concurrency)
+    async with async_draft_model(config) as generate:
+        async def send(item, prompt):
+            async with slots:
+                started, answer, error = time.monotonic(), None, None
+                try:
+                    answer = await generate(system_prompt=prompt.system_prompt, user_prompt=prompt.user_prompt)
+                except Exception as exc:
+                    error = exc
+                finish(item, answer, error, time.monotonic() - started)
+
+        await asyncio.gather(*(send(item, prompt) for item, prompt in jobs))
+
+
+def call_draft_models(jobs, config: DraftModelConfig, *, concurrency: int, finish) -> None:
+    """Send the prompt of every (item, prompt) and call finish(item, answer, error, seconds) after each reply.
+
+    An API profile keeps up to `concurrency` requests in flight. A local vLLM profile sends one after another.
+    """
+    if not jobs:
+        return
+    if config.backend == "api":
+        asyncio.run(_send_all(jobs, config, concurrency, finish))
+        return
+    for item, prompt in jobs:
+        started, answer, error = time.monotonic(), None, None
+        try:
+            answer = call_draft_model(system_prompt=prompt.system_prompt, user_prompt=prompt.user_prompt, config=config)
+        except Exception as exc:
+            error = exc
+        finish(item, answer, error, time.monotonic() - started)

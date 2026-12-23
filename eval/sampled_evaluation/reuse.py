@@ -15,7 +15,6 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_cont
     normalize_proof, validate_artifacts,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.prove import verification_identity
-from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import MODE
 from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import direct_prompt_version
 
 
@@ -70,20 +69,26 @@ def finished(row):
 
 
 class SampleCache:
-    """Read other runs without changing their inputs, reports or checkpoints."""
+    """Read other runs without changing their inputs, reports or checkpoints.
 
-    def __init__(self, base, output, sample, *, resume):
+    `context_arms` names the experiments that open the same Isabelle contexts.
+    """
+
+    def __init__(self, base, output, sample, *, resume, context_arms=()):
         self.base, self.output = base, output
         self.sketch_sources, self.proof_sources = {}, {}
         self.context_hits = 0
-        self.dirs = []
+        self.dirs, self.context_dirs = [], []
         if resume:
             siblings = sibling_samples(base.parent, sample["dataset"], sample["seed"])
-            for cohort in [base.parent, *(path for path, _ in siblings)]:
+            cohorts = [base.parent, *(path for path, _ in siblings)]
+            for cohort in cohorts:
                 arm = cohort / base.name
                 # The matching baseline is authoritative for paired comparisons.
                 choices = [arm, arm / output.relative_to(base), *sorted(arm.glob("proof-completion*"))]
                 self.dirs.extend(folder for folder in dict.fromkeys(choices) if folder.is_dir())
+            others = [cohort / name for name in context_arms if name != base.name for cohort in cohorts]
+            self.context_dirs = self.dirs + [folder for arm in others for folder in (arm, *sorted(arm.glob("proof-completion*")))]
 
     def restore_contexts(self, prepared, backend):
         current = backend_key(backend)
@@ -93,7 +98,7 @@ class SampleCache:
                 stamp = fingerprint([current, row])
                 report["context_identity"] = stamp
                 missing[stamp] = report
-        for folder in self.dirs:
+        for folder in self.context_dirs:
             if not missing:
                 break
             for old in rows(folder / "selection.jsonl"):
@@ -107,11 +112,11 @@ class SampleCache:
     def restore(self, exported, reports, dataset, llm, config, backend, completion):
         if not self.dirs or backend is None:
             return {}
-        expected = {}
+        mode, expected = dataset.sketch_source, {}
         for row, report in zip(exported, reports):
             if report["status"] == "failed":
                 continue
-            identity = sketch_identity(row, MODE, report["prompt_sha256"], llm.to_metadata(), 0,
+            identity = sketch_identity(row, mode, report["prompt_sha256"], llm.to_metadata(), 0,
                                        input_fingerprint=row["input_fingerprint"])
             version = direct_prompt_version(row, dataset.prompt_version)
             expected[key(row)] = (identity, version)
@@ -128,7 +133,7 @@ class SampleCache:
                         or expected[target] != (row.get("sketch_fingerprint"), row.get("sketch_prompt_version"))
                         or not completed_generation(row, keep_rejections=True)):
                     continue
-                validate_artifacts([row], MODE)
+                validate_artifacts([row], mode)
                 if not row.get("sketch_error"):
                     normalize_proof(row["isabelle_sketch"], allow_hammer=True)
                 found[target] = public_record(row)
@@ -151,17 +156,17 @@ class SampleCache:
                 if (target not in sketches or target in self.proof_sources
                         or row.get("checker_version") != CHECKER_VERSION or not finished(row)):
                     continue
-                validate_artifacts([row], MODE)
+                validate_artifacts([row], mode)
                 prior = row.get("backend_metadata") or {}
                 if backend_key(prior) != current or row.get("isabelle_sketch") != sketches[target].get("isabelle_sketch"):
                     continue
                 sketch = sketches[target]
                 # Check the stored identity against the exact Sketch (including
                 # its generated text), configuration and completion profile.
-                old = verification_identity(sketch, config, prior, MODE, completion)
+                old = verification_identity(sketch, config, prior, mode, completion)
                 if row.get("verify_fingerprint") != old:
                     continue
-                identity = verification_identity(sketch, config, backend, MODE, completion)
+                identity = verification_identity(sketch, config, backend, mode, completion)
                 cached[identity] = row
                 self.proof_sources[target] = folder
         return cached

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..babel_formal_pipeline import aligned_data as babel_data
@@ -11,10 +11,10 @@ from ..babel_formal_pipeline.prompt import Prompt
 from ..babel_formal_pipeline.v2_dsp import direct_sketch_prompt as babel_prompt
 from ..hundred_theorems_pipeline import aligned_data as hundred_data
 from ..hundred_theorems_pipeline.common import RESULTS_DIR as HUNDRED_RESULTS, SOURCE as HUNDRED_SOURCE
-from ..hundred_theorems_pipeline.v2_dsp import direct_sketch_prompt as hundred_prompt
+from ..hundred_theorems_pipeline.v2_dsp import direct_sketch_prompt as hundred_prompt, sketch_prompt as hundred_draft_prompt
 from ..most_match_pipeline.common import RESULTS_DIR as MOST_MATCH_RESULTS, SOURCE as MOST_MATCH_SOURCE
 from ..most_match_pipeline.v2_dsp import direct_sketch_prompt as most_match_prompt
-from .contracts import SelectionFailure
+from .contracts import MODE, SelectionFailure
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class Dataset:
     prompt: Callable[[dict], Prompt]
     prompt_version: str
     load_topic: Callable[[int], babel_data.AlignedTopic] | None = None
+    sketch_source: str = MODE
 
 
 DATASETS = {
@@ -35,6 +36,10 @@ DATASETS = {
                           most_match_prompt.DIRECT_PROMPT_VERSION),
 }
 BY_SOURCE = {dataset.source: dataset for dataset in DATASETS.values()}
+# The Sketch stage of the Draft experiment, by source.
+DRAFT_SKETCH = {HUNDRED_SOURCE: replace(
+    DATASETS["hundred-theorems"], sketch_source="draft", prompt=hundred_draft_prompt.build_sketch_prompt,
+    prompt_version=hundred_draft_prompt.SKETCH_PROMPT_VERSION)}
 
 
 def dataset_for(record):

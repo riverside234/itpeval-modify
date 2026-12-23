@@ -64,6 +64,91 @@ command again to continue.
 No other computer needs a build. The unit tests and `--inspect-only` run
 without Isabelle.
 
+## Comparison experiments
+
+`--experiment` replaces one part of the pipeline and leaves the rest of the
+command as it is. It needs `--dataset hundred-theorems`. Run the experiments one
+after another, because each of them uses all workers.
+
+~~~bash
+RUN=(--dataset hundred-theorems --count 100 --seed 42 --workers 60 --sketch-concurrency 48)
+
+python -m eval.sampled_evaluation.run "${RUN[@]}"
+python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment draft
+python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment itpeval
+~~~
+
+| | `sketch` (default) | `draft` | `itpeval` |
+|---|---|---|---|
+| Steps | HOL Light proof → Sketch → search | HOL Light proof → mathematical Draft → Sketch → search | HOL Light proof → Isabelle theory |
+| Model requests per theorem | 1 | 2 | 1 |
+| Isabelle context | yes | yes | no |
+| Lemmas that the HOL Light proof uses | with their proofs, up to size limits | the same, in the Draft request | with their proofs, no limit, same file only |
+| A pass means | the reference theorem is proved | the reference theorem is proved | Isabelle accepts the theory that the model wrote |
+| Folder and report suffix | `expand` | `draft` | `itpeval` |
+
+**The same seed gives the same theorems.** The sample depends only on the
+dataset, the count and the seed. The first experiment saves it in
+`n100-seed-42/`, and the others read it from there. Every report shows a sample
+id. Reports with equal ids cover the same theorems in the same order.
+
+### Draft before the Sketch
+
+The Draft request holds exactly the material of the default Sketch request and
+asks for a proof in numbered claims. The Sketch request then has the same
+Isabelle context, theorem and rules as by default, with the Draft in place of
+all HOL Light text. Context selection, search and checking don't change, and the
+two experiments reuse each other's context checks. `drafts.jsonl` holds the
+Drafts. A target whose Draft request fails counts as failed, and the next run
+repeats only that request. Add `--proof-completion` as usual.
+
+### ITPEval's direct translation
+
+This is the one-step baseline of [ITPEval](https://github.com/lean-dojo/ITPEval).
+Its proof prompt is used unchanged, once per theorem, and Isabelle builds the
+returned theory. The request holds no Isabelle text, and nothing searches for a
+proof or repairs one. As in ITPEval, `sorry`, `oops`, axioms and ML code are
+refused, and only the libraries of the Isabelle distribution are available.
+
+ITPEval translates whole files. The unit here is one theorem, so the model gets
+the part of the file that the theorem uses, in file order:
+
+- the theorem with its proof;
+- every lemma and tactic that the proof names, with its complete proof;
+- every definition whose constant or name appears, and its notation;
+- everything that these declarations use in turn, and lemmas that a setup command
+  registers for one of the tactics;
+- setup commands such as `needs "..."` and `prioritize_real()`.
+
+Everything else in the file is left out. As in ITPEval, a lemma from another
+file, such as `Library/prime.ml`, appears only by name. `--inspect-only` writes
+all requests to `itpeval/inspection.jsonl`.
+
+There is no size limit. Three of the 328 theorems use most of a very long file and
+still need 640,000 to 936,000 characters, which can be too long for the model:
+`transcendental_pi` (topic 053), `Hermite_Lindemann_aux4` and `Hermite_Lindemann'`
+(topic 056).
+
+All experiments use the same model profile and the same Isabelle, so this check
+allows more than ITPEval's own:
+
+- Isabelle2026 instead of Isabelle2024, and `target_timeout_s` (20 minutes)
+  instead of 2 minutes per theory.
+- Large libraries such as `HOL-Analysis` are loaded from a heap. The first run
+  that needs one builds it, which can take several minutes.
+- A Markdown fence around the theory is removed, and Unicode symbols are
+  converted to Isabelle's own.
+
+The report counts the passes that used more than 2 minutes, such a heap, a fence
+or Unicode symbols. A theory without any theorem fails.
+
+**A pass doesn't show that the theorem is the right one**, because ITPEval has no
+such check. `itpeval/verified.jsonl` holds each `isabelle_translation` beside the
+reference `isabelle_statement`, so that you can compare the two. In the other
+experiments Isabelle always checks the reference theorem itself.
+`python -m eval.sampled_evaluation.export_diagnostics --verified FILE` writes
+these fields to a small file under `eval-res/failure/` for sharing through git.
+
 ## Schedule and reports
 
 After the shared context checks, Isabelle can start each proof as soon as
@@ -99,6 +184,11 @@ Full records, Sketches, and native work files are under the dataset's
 `eval-res/most-match-n50-seed-42-expand.md` at the repo root. Verification
 rates use the full sample as the denominator, including targets whose
 contexts were unavailable.
+
+The report also gives a file-level pass rate. A file is one topic of the dataset,
+and it passes only if all theorems sampled from it pass. A larger sample takes more
+theorems from each file, so compare this rate only between runs with the same
+sample id.
 
 The main summary links to `eval-res/failure/most-match-n50-seed-42-expand.md`.
 The failure report gives the recorded reason, affected targets, and any

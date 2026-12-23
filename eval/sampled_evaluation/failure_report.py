@@ -9,9 +9,13 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import diag
 
 STAGES = {
     "context": "Context preparation",
+    "draft": "Draft generation",
     "sketch": "Sketch generation",
     "sketch_validation": "Sketch refused by the safety guard",
     "prove": "Isabelle proof check",
+    "translation": "Translation request",
+    "translation_guard": "Translation refused before the build",
+    "isabelle": "Isabelle build",
 }
 PROOF_PHASES = {
     "search": "Isar command",

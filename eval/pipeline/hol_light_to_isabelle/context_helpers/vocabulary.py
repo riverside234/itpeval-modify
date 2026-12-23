@@ -54,7 +54,7 @@ class Vocabulary:
         return list(found)
 
 
-def _untyped(term):
+def untyped(term):
     """Drop HOL Light type annotations, which name types and not constants."""
     kept, i = [], 0
     while i < len(term):
@@ -86,7 +86,7 @@ def hol_introduced(snippet):
     for declared in re.findall(r'"([^"]*)"', body):
         names += re.findall(r"(?:\A|[=|])\s*([A-Za-z_][\w']*)", declared)
     if chr(96) in body and "new_inductive_" not in body:
-        left = HOL_EQUATION.split(_untyped(body.split(chr(96))[1]), maxsplit=1)[0]
+        left = HOL_EQUATION.split(untyped(body.split(chr(96))[1]), maxsplit=1)[0]
         # Words such as x, xs and G' on the left are arguments.
         names += [name for name in hol_mentioned(left) if len(name.strip("'")) > 2 or not IDENTIFIER.match(name)]
     return dict.fromkeys(name.casefold() for name in names), ()

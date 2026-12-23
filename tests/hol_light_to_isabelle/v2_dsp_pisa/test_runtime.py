@@ -78,7 +78,8 @@ class RuntimeTests(unittest.TestCase):
                                timeout_s=1, deadline=1)
         process.process = Mock(pid=713)
         fake_os = SimpleNamespace(name="posix", killpg=Mock())
-        with patch(MODULE + "os", fake_os):
+        # The computer may run a process with this number.
+        with patch(MODULE + "os", fake_os), patch(MODULE + "PROC_ROOT", self.path / "no-proc"):
             process.close()
         self.assertEqual([713, 713], [c.args[0] for c in fake_os.killpg.call_args_list])
 

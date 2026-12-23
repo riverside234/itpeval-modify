@@ -1,10 +1,11 @@
-"""Sample one dataset and run the expanded HOL Light to Isabelle2026 workflow."""
+"""Sample one dataset and run the expanded HOL Light to Isabelle2026 workflow or a comparison experiment."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import random
 import secrets
@@ -34,6 +35,8 @@ from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import theo
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records as extract_most_match
 from eval.pipeline.proof_transfer.llm import resolve_model_config
 
+from .direct_translation import ARM as ITPEVAL_ARM, run_direct_translation
+from .draft import DraftStage, draft_arm
 from .export_theories import export_theories
 from .failure_report import write_failure_report
 from .reuse import SampleCache, sibling_samples
@@ -44,6 +47,13 @@ EXTRACT = {
     "hundred-theorems": extract_hundred,
     "most-match": extract_most_match,
 }
+# Every experiment evaluates the sample that --dataset, --count and --seed name.
+EXPERIMENTS = {
+    "sketch": "the pipeline (default)",
+    "draft": "the pipeline with a mathematical Draft between the HOL Light proof and the Sketch",
+    "itpeval": "ITPEval's one-step translation without context, Sketch or search",
+}
+COMPARISON_DATASETS = {"hundred-theorems"}
 CONFIGS = Path("eval/configs/hol_light_to_isabelle")
 REPORTS = Path("eval-res")
 
@@ -75,10 +85,11 @@ def read_sample(run, spec):
 
 
 def write_sample(run, records, sample):
-    inputs = run / "records.jsonl"
-    temporary = write_jsonl(inputs.with_suffix(".jsonl.tmp"), records)
-    replace_file(temporary, inputs)
-    write_json(run / "sample.json", sample)
+    # Another experiment may be saving the same sample at this moment, so give each process its own files.
+    for name, write, value in (("records.jsonl", write_jsonl, records), ("sample.json", write_json, sample)):
+        temporary = run / f"{name}.{os.getpid()}.tmp"
+        write(temporary, value)
+        replace_file(temporary, run / name)
 
 
 def resume_sample(run, extracted, spec):
@@ -153,7 +164,8 @@ def run(args):
     dataset = DATASETS[args.dataset]
     run_dir = repo_path(Path(dataset.results_dir) / "context_helpers" / "sampled" / f"n{args.count}-seed-{seed}")
     helper = ContextConfig.load(args.helper_config)
-    arm = context_arm(mode="expand", native=False, cross_file=helper.cross_file)
+    context = context_arm(mode="expand", native=False, cross_file=helper.cross_file)
+    arm = {"sketch": context, "draft": draft_arm(context), "itpeval": ITPEVAL_ARM}[args.experiment]
     output = repo_path(run_dir / arm)
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
@@ -170,9 +182,11 @@ def run(args):
     sketch_limit = min(args.sketch_concurrency, args.workers)
     print(f"Sampling {args.count} {args.dataset} targets with seed {seed} in {run_dir}", flush=True)
     records, sample = load_sample(run_dir, dataset=args.dataset, count=args.count, seed=seed)
+    sample_id = fingerprint([key(row) for row in records])[:12]
+    print(f"Sample {sample_id} (the same for every experiment)", flush=True)
 
     summary, outcomes, llm, error, status = None, [], None, None, 0
-    completion = cache = None
+    completion = cache = draft = None
     try:
         if args.inspect_only:
             native = None
@@ -180,12 +194,22 @@ def run(args):
             native = DspConfig.load(args.config or native_config_path(args.dataset))
             llm = resolve_model_config(args.llm_config, default_effort="high")
             completion = resolve_completion(args, llm)
-            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume)
-        summary = run_experiment(records, output=output, arm=arm, helper_config=helper, dataset_root=DATASET_ROOT,
-                                 inspect_only=args.inspect_only, native_config=native, llm=llm,
-                                 parallel=parallel_options(args), sketch_concurrency=sketch_limit,
-                                 overlap=not args.staged, resume=not args.no_resume, proof_completion=use_completion,
-                                 completion=completion, sample_cache=cache)
+            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume,
+                                context_arms=(context, draft_arm(context)))
+        if args.experiment == "itpeval":
+            summary = run_direct_translation(records, output=output, folders=cache.dirs if cache else [], config=native,
+                                             llm=llm, parallel=parallel_options(args), concurrency=sketch_limit,
+                                             inspect_only=args.inspect_only)
+        else:
+            if args.experiment == "draft":
+                draft = DraftStage(dataset, context, llm=llm, concurrency=sketch_limit, folders=cache.dirs,
+                                   output=proof_output, max_prompt_chars=helper.max_prompt_chars)
+            summary = run_experiment(records, output=output, arm=context, helper_config=helper,
+                                     dataset_root=DATASET_ROOT, inspect_only=args.inspect_only, native_config=native,
+                                     llm=llm, parallel=parallel_options(args), sketch_concurrency=sketch_limit,
+                                     overlap=not args.staged, resume=not args.no_resume,
+                                     proof_completion=use_completion, completion=completion, sample_cache=cache,
+                                     draft=draft)
         if args.inspect_only:
             status = int(summary["blocked_targets"] > 0)
         else:
@@ -204,9 +228,9 @@ def run(args):
     failure_path = repo_path(summary_path.parent / "failure" / summary_path.name)
     write_failure_report(failure_path, output=proof_output, total=len(records), outcomes=outcomes,
                          inspect_only=args.inspect_only, error=error)
-    write_report(summary_path, sample=sample, arm=arm, output=proof_output, duration=time.monotonic() - started,
-                 summary=summary if error is None else None, outcomes=outcomes, llm=llm,
-                 workers=args.workers, concurrency=sketch_limit, error=error)
+    write_report(summary_path, sample=sample, sample_id=sample_id, arm=arm, output=proof_output,
+                 duration=time.monotonic() - started, summary=summary if error is None else None, outcomes=outcomes,
+                 llm=llm, workers=args.workers, concurrency=sketch_limit, error=error)
     print(f"Summary written to {summary_path}", flush=True)
     print(f"Failure summary written to {failure_path}", flush=True)
     if error:
@@ -226,11 +250,15 @@ def main():
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--count", type=int, default=50, help="Number of distinct evaluable targets")
     parser.add_argument("--seed", type=int, help="Sampling seed. A seed is generated and saved when omitted.")
+    parser.add_argument("--experiment", choices=EXPERIMENTS, default="sketch",
+                        help="; ".join(f"{name} = {text}" for name, text in EXPERIMENTS.items())
+                        + ". The last two need --dataset hundred-theorems")
     parser.add_argument("--expected-root", help=f"Lab repo {LAB_REPO_ROOT}")
     parser.add_argument("--config", help="Native Isabelle2026 JSON config")
     parser.add_argument("--llm-config", default="eval/configs/inference/api.example.json", help="Sketch inference profile")
     parser.add_argument("--helper-config", help="Mode B selection settings JSON")
-    parser.add_argument("--sketch-concurrency", type=int, default=8, help="Maximum in-flight Sketch requests")
+    parser.add_argument("--sketch-concurrency", type=int, default=8,
+                        help="Maximum in-flight Sketch, Draft or translation requests")
     add_completion_arguments(parser)
     parser.add_argument("--staged", action="store_true", help="Finish all Sketch requests before Isabelle proof checking")
     parser.add_argument("--no-resume", action="store_true", help="Regenerate Sketches and recheck proofs for the saved sample")
@@ -251,6 +279,14 @@ def main():
         parser.error("--sketch-concurrency must be positive")
     if args.inspect_only and args.export_theories:
         parser.error("--export-theories needs a completed verification run")
+    if args.experiment != "sketch" and args.dataset not in COMPARISON_DATASETS:
+        parser.error(f"--experiment {args.experiment} needs --dataset hundred-theorems")
+    if args.experiment == "draft" and args.inspect_only:
+        parser.error("the Draft experiment selects the same references as --experiment sketch. Inspect that one")
+    if args.experiment == "itpeval":
+        unused = [name for name in ("helper_config", "proof_completion", "staged", "export_theories") if getattr(args, name)]
+        if unused:
+            parser.error("--experiment itpeval does not use " + ", ".join("--" + name.replace("_", "-") for name in unused))
     if args.memory_per_worker_gb is None:
         args.memory_per_worker_gb = 4.0 if args.dataset == "babel-formal" else 12.0
     try:
