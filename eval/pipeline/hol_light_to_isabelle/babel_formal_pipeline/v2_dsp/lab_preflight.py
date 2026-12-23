@@ -15,7 +15,9 @@ from ..preflight_storage import ReportStorage, excerpt, write_json, write_bytes
 from ..common import fingerprint, key, latest_records, repo_path, validate_layout
 from .acceptance import (FIXTURE, PreparedNative, dataset_cases, proof_cases, run_fixture, run_proof_case)
 from .checker import CHECKER_VERSION, Checker
-from .native_search import AFP_SESSIONS, NativeFailure, inherited_by_main, inherited_message, resolve_imports
+from .native_search import (
+    AFP_SESSIONS, NativeFailure, already_loaded, already_loaded_message, imports_of, resolve_imports,
+)
 from .parallel import (add_parallel_arguments, parallel_options, plan_parallel, completed_jobs, needs_import_heaps,
                        prepare_adapter)
 from ..theory_context import validate_context
@@ -111,21 +113,23 @@ def dependency_plan(records, config):
     inherited = []
     for row in records:
         context = validate_context(row)
-        _, resolution = resolve_imports(context.prefix, config, theory_name=context.theory_name)
+        # This is a known incompatibility, never an exclusion or a successful check.
+        # The native ancestor check remains the authoritative gate for every target.
+        loaded = already_loaded(context.theory_name, imports_of(context.prefix))
+        if loaded:
+            inherited.append(key(row))
+        # An empty name skips the check for a target that imports its own theory.
+        _, resolution = resolve_imports(context.prefix, config, theory_name="" if loaded else context.theory_name)
         external = sorted(AFP_SESSIONS.intersection(resolution["session_dependencies"]))
         required.update(external)
         identity = row["source"] + "/" + row["topic"]
         topic = topics.setdefault(identity, {"theory_name": context.theory_name, **resolution,
                                              "required_afp_sessions": external, "targets": []})
         topic["targets"].append(row["target_key"])
-        # This is a known incompatibility, never an exclusion or a successful check.
-        # The native ancestor check remains the authoritative gate for every target.
-        if inherited_by_main(context.theory_name):
-            inherited.append(key(row))
     return {"required_afp_sessions": sorted(required), "session_roots": list(config.session_roots),
             "known_inherited_targets": inherited, "topics": topics,
             "guidance": "Install the AFP release matching Isabelle2026 and supply its thys root; "
-                        "keep base_session HOL. Targets from theories in Main remain ineligible, "
+                        "keep base_session HOL. Targets whose own theory is already loaded remain ineligible, "
                         "stay in the reported cohort and cannot count as isolated proof successes."}
 
 
@@ -404,7 +408,7 @@ def run_lab_preflight(*, config_path, records, scope, selection_issues=(), outpu
                 if key(row) in unavailable_targets:
                     payload = {"ok": False, "unavailable_context": True, "target": key(row),
                         "failure_category": "inherited_target_theory",
-                        "error": inherited_message(validate_context(row).theory_name)
+                        "error": already_loaded_message(validate_context(row).theory_name)
                                  + ". Installing AFP does not change this restriction."}
                 elif blocked:
                     payload = {"ok": False, "target": key(row), "error": blocked}

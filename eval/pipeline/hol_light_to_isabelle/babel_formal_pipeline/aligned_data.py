@@ -8,6 +8,10 @@ from eval.pipeline.config import PROOFS_JSON, STMTS_JSON
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import sha256
 
 
+FILE_SUFFIX = {"hol-light": ".ml", "isabelle": ".thy"}
+LAST_JSON_ID = 390
+
+
 @dataclass(frozen=True)
 class AlignedTopic:
     theorem_id: int
@@ -20,6 +24,20 @@ class AlignedTopic:
     hol_light_stmt_sha256: str
     isabelle_stmt_sha256: str
     source: str = "babel-formal"
+    data_dir: str = ""  # Folder of the raw files, for a topic that is read from them.
+
+    def proof_file(self, prover: str) -> str:
+        return f"{self.data_dir}/proofs/{prover}/{self.topic}{FILE_SUFFIX[prover]}"
+
+    def proof_origin(self, prover: str) -> str:
+        """Name the proof file in saved records.
+
+        Topics that eval/data/proofs.json also holds keep that name. The content is
+        the same, and a new name would make their saved Sketches unusable.
+        """
+        if self.theorem_id > LAST_JSON_ID:
+            return self.proof_file(prover)
+        return f"eval/data/proofs.json:{self.source}:{self.theorem_id}:{prover}"
 
 
 @lru_cache(maxsize=2)

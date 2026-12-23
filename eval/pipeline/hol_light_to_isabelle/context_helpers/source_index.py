@@ -183,8 +183,7 @@ def _read_aligned(record, config):
             or record["hol_light_reference_context"] != topic.hol_light_stmt_content
             or record["isabelle_theory_template"] != topic.isabelle_stmt_content):
         raise SelectionFailure("source_snapshot_mismatch", "aligned input differs from dataset snapshot; re-extract records")
-    identity = f"{topic.source}:{topic.theorem_id}:hol-light"
-    return topic.hol_light_proof_content, f"eval/data/proofs.json:{identity}", topic.hol_light_proof_sha256
+    return topic.hol_light_proof_content, topic.proof_origin("hol-light"), topic.hol_light_proof_sha256
 
 
 def load_source(record, config, *, dataset_root=DATASET_ROOT):

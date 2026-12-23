@@ -162,10 +162,27 @@ being evaluated. The configuration qualifies only original theory basenames:
 | Liouville_Numbers_Misc | Liouville_Numbers.Liouville_Numbers_Misc |
 | Sigma | Perfect-Number-Thm.Sigma |
 | MoreGraph | Koenigsberg_Friendship.MoreGraph |
+| Gamma_Function, Lebesgue_Integral_Substitution, Homeomorphism, Derivative, Linear_Algebra | HOL-Analysis |
+| Newman_Ingham_Tauberian, Prime_Counting_Functions | Prime_Number_Theorem |
+| Algebraic_Integer_Divisibility, Complex_Lexorder, Misc_HLW, More_Min_Int_Poly, More_Polynomial_HLW, More_Multivariate_Polynomial_HLW, More_Algebraic_Numbers_HLW | Hermite_Lindemann |
+| Periodic, Square_Integrable, Confine, Fourier_Aux2 | Fourier |
+| Prime_Harmonic_Misc, Squarefree_Nat | Prime_Harmonic_Series |
+| Complex_Axial_Symmetry | Morley_Theorem |
+| Polygon_Splitting, Elementary_Triangle_Area | Picks_Theorem |
+| Miscellany, Metric | Tarskis_Geometry |
+| Paths, Derivs, Integrals, General_Utils | Green |
+| Dirichlet_Product, Multiplicative_Function | Dirichlet_Series |
 
-Hundred Theorems also requires the AFP sessions `Triangle`, `Cayley_Hamilton`,
-`Pratt_Certificate`, `Liouville_Numbers`, `Perfect-Number-Thm` and
-`Koenigsberg_Friendship` (42 extracted contexts in total). Install the **full AFP
+The last rows name only the session, because the theory keeps its name. No
+target needs `Linear_Algebra` or the last three sessions yet, because their
+topics have no pair.
+
+128 Hundred Theorems contexts need AFP theories, from the sessions
+`Algebraic_Numbers`, `Cayley_Hamilton`, `E_Transcendental`, `Fourier`,
+`Hermite_Lindemann`, `Koenigsberg_Friendship`, `Liouville_Numbers`,
+`Morley_Theorem`, `Perfect-Number-Thm`, `Pi_Transcendental`, `Picks_Theorem`,
+`Polynomial_Interpolation`, `Pratt_Certificate`, `Prime_Harmonic_Series`,
+`Prime_Number_Theorem`, `Symmetric_Polynomials` and `Triangle`. Install the **full AFP
 source archive for Isabelle2026** using the supplied Python 3.10 script:
 
 ```bash
@@ -189,14 +206,16 @@ choose another `--destination` if necessary. Sources, archive and installation
 manifest remain repository-local and Git-ignored. No global Isabelle settings
 are changed. The dated release avoids silently switching to a future AFP version.
 
-The **24 core Set contexts** receive status `unavailable_context` (displayed as
-**unavailable context**) because HOL already inherits their original theory.
+The 24 `Set` contexts and the `Ramsey` context receive status
+`unavailable_context` (displayed as **unavailable context**). Isabelle already
+loads both theories with their proofs, `Set` through Main and `Ramsey` through
+the target's own import of `HOL-Library.Ramsey`.
 Preflight lists them separately and does not launch a native job for them.
-They remain in the 320-candidate denominator and are never counted as passes.
-The 42 AFP-dependent contexts receive normal native checks after installation;
-missing AFP is still a dependency error, not a core Set unavailability marker.
+They remain in the 516-candidate denominator and are never counted as passes.
+The 128 AFP-dependent contexts receive normal native checks after installation;
+missing AFP is still a dependency error, not an unavailability marker.
 
-## One consolidated preflight: all 320 contexts
+## One consolidated preflight: all 516 contexts
 
 After activating the main environment and preparing Isabelle/AFP:
 
@@ -210,22 +229,26 @@ python -m "${PIPE}.lab_preflight" \
   --config "$CFG" \
   --dataset both \
   --all-targets \
-  --expected-contexts 320
+  --expected-contexts 516
 ```
 
 Use the actual repository-local AFP root. Omit `--afp-root` if it is already in
 `session_roots`. Without AFP, you can still run the command without that option;
-its 42 dependent contexts will report missing dependencies. A supplied nonexistent
+its 128 dependent contexts will report missing dependencies. A supplied nonexistent
 root is a setup error and blocks native execution.
 
-The full run has **351 checks**: selection, metadata, infrastructure, import heaps, the
+The full run has **547 checks**: selection, metadata, infrastructure, import heaps, the
 repaired ML fixture, 23 proof/search controls, three fixed real-theorem proofs, and all
-**163 Babel + 157 Hundred contexts**. No LLM calls are made. These checks establish
+**163 Babel + 353 Hundred contexts**. No LLM calls are made. These checks establish
 context and backend readiness, not successful proofs of every dataset theorem.
 
-`--expected-contexts 320` detects accidentally restricted or changed input scope.
+`--expected-contexts 516` detects accidentally restricted or changed input scope.
 Add `--plan-only` to inspect the full selection without Isabelle or output writes.
-Omitting `--all-targets` selects 43 representative contexts across 40 topics.
+Omitting `--all-targets` selects 58 representative contexts across 55 topics.
+
+The import heaps share one time limit, `dependency_timeout_s` (two hours by
+default). Finished heaps are kept, so a second run continues where the first
+one stopped.
 
 Each invocation writes a new directory under
 `eval/preflight_results/isabelle2026/<UTC-timestamp>-<run-id>/`, including:
@@ -244,9 +267,9 @@ Exit status is 0 when backend controls and available dataset checks pass, 1 for
 failures or an entirely unavailable selection, or 130 for interruption.
 `contexts_ok` covers available dataset checks. `full_context_coverage` stays false
 when any context is unavailable/blocked or unreported; a green readiness result
-never means all 320 contexts passed. `context_counts` reports selected, reported,
+never means all 516 contexts passed. `context_counts` reports selected, reported,
 passed, failed, blocked and unavailable counts separately. The full run retains
-351 report entries, with 24 marked unavailable and 296 normal context checks.
+547 report entries, with 25 marked unavailable and 491 normal context checks.
 
 ```bash
 git add eval/preflight_results/isabelle2026/<run-id>

@@ -66,11 +66,12 @@ Drafts. DSP also accepts `--sketch-source hol-light-proof --records ...`
 for direct Sketch generation. See [native Isabelle2026 lab commands](babel_formal_pipeline/v2_dsp/README.md).
 The previous Babel `run_babel` command remains available.
 
-The current aligned data yields 163 Babel candidates and 157 Hundred Theorems
+The current data yields 163 Babel candidates and 353 Hundred Theorems
 candidates. Most are name-based alignments, and none is a full semantic review.
-Hundred Theorems supplies 58 aligned file groups in `eval/data`; this does not
-mean 100 individual usable proof pairs. Its [README](hundred_theorems_pipeline/README.md#inputs-and-alignment)
-lists the groups without a pair and the reasons. The coverage report records
+Hundred Theorems reads all 79 topics in `data/hundred-theorems` that have HOL
+Light and Isabelle files; this does not mean 100 individual usable proof pairs.
+Its [README](hundred_theorems_pipeline/README.md#inputs-and-alignment)
+lists the topics without a pair and the reasons. The coverage report records
 unmatched declarations, ambiguous names, missing source proofs, and extraction
 issues. Renamed correspondences can be added to its manifest after review.
 

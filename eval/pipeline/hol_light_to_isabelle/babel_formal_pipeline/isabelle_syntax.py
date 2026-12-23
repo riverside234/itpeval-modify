@@ -8,6 +8,7 @@ from functools import lru_cache
 from eval.pipeline.proof_transfer.inventory import Declaration
 
 WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9'.]*")
+DOCUMENT_TAG = re.compile(r"\\<\^marker>\s*(?:\\<open>.*?\\<close>|\u2039.*?\u203a)", re.S)
 
 @dataclass(frozen=True)
 class Token:
@@ -95,6 +96,11 @@ nonterminal syntax_declaration oracle
 setup_lifting lifting_forget lifting_update syntax_consts quickcheck_generator
 """.split())
 PROOF_COMMANDS = {"by", "proof", "apply", "sorry", "using", "unfolding"}
+
+
+def remove_document_tags(content: str) -> str:
+    """Drop tags such as \\<^marker>\\<open>tag important\\<close>. They hide the name of a theorem from the inventory."""
+    return DOCUMENT_TAG.sub("", content)
 
 
 def line_start(text: str, offset: int) -> int:

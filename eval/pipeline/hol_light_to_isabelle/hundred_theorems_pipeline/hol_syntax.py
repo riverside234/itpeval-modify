@@ -86,6 +86,51 @@ def phrases(items: list[Token]):
         raise ValueError("unterminated top-level OCaml phrase")
 
 
+def plain_source(content: str) -> str:
+    """Rewrite a file's own PROVE function and its OCaml modules as plain prove declarations.
+
+    Two files prove their theorems with a PROVE function that they define
+    themselves, and one of them groups the theorems in modules, where OCaml
+    needs no ;; between declarations. Line numbers stay the same.
+    """
+    items = tokens(content)
+    words = {item.text for item in items if item.kind == "word"}
+    if "PROVE" not in words and "module" not in words:
+        return content
+    edits, names = [], set()
+    start = next((i for i in range(len(items) - 1) if items[i].text == "let" and items[i+1].text == "PROVE"), None)
+    if start is not None:
+        end = next(i for i in range(start, len(items)) if items[i].text == ";;")
+        edits.append((items[start].start, items[end].end, ""))
+        edits += [(item.start, item.end, "prove") for item in items[:start] + items[end+1:]
+                  if item.kind == "word" and item.text == "PROVE"]
+    scopes, brackets, at = [], 0, 0
+    while at < len(items):
+        item, before = items[at], items[at-1] if at else None
+        if item.text == "module" and [other.text for other in items[at+2:at+4]] == ["=", "struct"]:
+            names.add(items[at+1].text)
+            edits.append((item.start, items[at+3].end, ""))
+            scopes.append("module")
+            at += 4
+            continue
+        brackets += (item.text in {"(", "["}) - (item.text in {")", "]"})
+        # A declaration inside a module ends where the next one starts.
+        if ("module" in scopes and not brackets and item.text in {"let", "end"}
+                and (before.text in {")", "]"} or before.kind in {"term", "string"})):
+            edits.append((before.end, before.end, ";;"))
+        if item.text == "begin":
+            scopes.append("begin")
+        elif item.text == "end" and scopes and scopes.pop() == "module":
+            closing = items[at+1] if at + 1 < len(items) and items[at+1].text == ";;" else item
+            edits.append((item.start, closing.end, ""))
+        elif item.text in names and items[at+1].text == "." and item.end == items[at+1].start:
+            edits.append((item.start, items[at+1].end, ""))
+        at += 1
+    for start, end, text in sorted(edits, reverse=True):
+        content = content[:start] + text + "\n" * content.count("\n", start, end) + content[end:]
+    return content
+
+
 def inventory_hol_declarations(content: str, *, masked: bool) -> list[HolDeclaration]:
     result = []
     for phrase in phrases(tokens(content)):
@@ -118,6 +163,14 @@ def inventory_hol_declarations(content: str, *, masked: bool) -> list[HolDeclara
     return result
 
 
+def prove_declaration(phrase: list[Token]):
+    """Return the name and statement tokens of a phrase like let NAME = prove(term, tactic)."""
+    if len(phrase) < 5 or phrase[1].kind != "word" or [phrase[i].text for i in (0, 2, 3)] != ["let", "=", "prove"]:
+        return None
+    term, _, close = prove_call(phrase, 3)
+    return (phrase[1], phrase[term]) if close == len(phrase) - 2 else None
+
+
 def mask_reference(content: str) -> str:
     """Remove residual proof-producing phrases, including tuple/local bindings.
 
@@ -130,6 +183,10 @@ def mask_reference(content: str) -> str:
         proof_indices = [i for i,item in enumerate(phrase)
                          if item.kind == "word" and item.text == "prove"]
         if not proof_indices:
+            continue
+        declared = prove_declaration(phrase)
+        if declared is not None:
+            replacements.append((phrase[0].start,phrase[-1].end,f"let {declared[0].text} = {declared[1].text};;"))
             continue
         statements = []
         for index in proof_indices:

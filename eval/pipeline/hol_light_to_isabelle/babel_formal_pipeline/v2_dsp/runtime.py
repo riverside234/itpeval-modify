@@ -39,6 +39,37 @@ DEFAULT_THEORY_IMPORTS = {
     "Liouville_Numbers_Misc": "Liouville_Numbers.Liouville_Numbers_Misc",
     "Sigma": "Perfect-Number-Thm.Sigma",
     "MoreGraph": "Koenigsberg_Friendship.MoreGraph",
+    "Newman_Ingham_Tauberian": "Prime_Number_Theorem.Newman_Ingham_Tauberian",
+    "Prime_Counting_Functions": "Prime_Number_Theorem.Prime_Counting_Functions",
+    "Gamma_Function": "HOL-Analysis.Gamma_Function",
+    "Lebesgue_Integral_Substitution": "HOL-Analysis.Lebesgue_Integral_Substitution",
+    "Miscellany": "Tarskis_Geometry.Miscellany",
+    "Metric": "Tarskis_Geometry.Metric",
+    "Paths": "Green.Paths",
+    "Derivs": "Green.Derivs",
+    "Integrals": "Green.Integrals",
+    "General_Utils": "Green.General_Utils",
+    "Homeomorphism": "HOL-Analysis.Homeomorphism",
+    "Derivative": "HOL-Analysis.Derivative",
+    "Dirichlet_Product": "Dirichlet_Series.Dirichlet_Product",
+    "Multiplicative_Function": "Dirichlet_Series.Multiplicative_Function",
+    "Algebraic_Integer_Divisibility": "Hermite_Lindemann.Algebraic_Integer_Divisibility",
+    "More_Min_Int_Poly": "Hermite_Lindemann.More_Min_Int_Poly",
+    "Complex_Lexorder": "Hermite_Lindemann.Complex_Lexorder",
+    "More_Polynomial_HLW": "Hermite_Lindemann.More_Polynomial_HLW",
+    "More_Multivariate_Polynomial_HLW": "Hermite_Lindemann.More_Multivariate_Polynomial_HLW",
+    "More_Algebraic_Numbers_HLW": "Hermite_Lindemann.More_Algebraic_Numbers_HLW",
+    "Misc_HLW": "Hermite_Lindemann.Misc_HLW",
+    "Periodic": "Fourier.Periodic",
+    "Square_Integrable": "Fourier.Square_Integrable",
+    "Confine": "Fourier.Confine",
+    "Fourier_Aux2": "Fourier.Fourier_Aux2",
+    "Prime_Harmonic_Misc": "Prime_Harmonic_Series.Prime_Harmonic_Misc",
+    "Squarefree_Nat": "Prime_Harmonic_Series.Squarefree_Nat",
+    "Complex_Axial_Symmetry": "Morley_Theorem.Complex_Axial_Symmetry",
+    "Linear_Algebra": "HOL-Analysis.Linear_Algebra",
+    "Polygon_Splitting": "Picks_Theorem.Polygon_Splitting",
+    "Elementary_Triangle_Area": "Picks_Theorem.Elementary_Triangle_Area",
 }
 
 
@@ -73,7 +104,7 @@ class DspConfig:
     threads: int = 4
     provers: tuple[str, ...] | None = None
     startup_timeout_s: float = 600
-    dependency_timeout_s: float = 3600
+    dependency_timeout_s: float = 7200
     context_step_timeout_s: float = 120
     step_timeout_s: float = 20
     hammer_timeout_s: float = 60

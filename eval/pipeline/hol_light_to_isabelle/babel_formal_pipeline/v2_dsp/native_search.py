@@ -50,6 +50,10 @@ DISTRIBUTION_FILES = {
 AFP_SESSIONS = frozenset({
     "Triangle", "Cayley_Hamilton", "Pratt_Certificate", "FOL_Compactness",
     "Liouville_Numbers", "Perfect-Number-Thm", "Koenigsberg_Friendship",
+    "Algebraic_Numbers", "Dirichlet_Series", "E_Transcendental", "Fourier", "Green",
+    "Hermite_Lindemann", "Morley_Theorem", "Pi_Transcendental", "Picks_Theorem",
+    "Polynomial_Interpolation", "Prime_Harmonic_Series", "Prime_Number_Theorem",
+    "Symmetric_Polynomials", "Tarskis_Geometry",
 })
 
 # Theory.ancestors_of Main in Isabelle2026. Every worker imports Main, so these
@@ -77,14 +81,23 @@ MAIN_THEORIES = frozenset("""
 """.split())
 
 
-def inherited_by_main(theory_name: str) -> bool:
-    """The worker's ancestor check rejects these targets. Find them without a build."""
-    return theory_name in MAIN_THEORIES
+def theory_base_name(name: str) -> str:
+    leaf = name.rsplit("/", 1)[-1]
+    return (leaf[:-4] if leaf.endswith(".thy") else leaf).rsplit(".", 1)[-1]
 
 
-def inherited_message(theory_name: str) -> str:
-    return (f"Theory {theory_name} is part of Isabelle's Main, so its proofs are already "
-            "loaded and the target cannot be checked in isolation")
+def already_loaded(theory_name: str, imports) -> bool:
+    """The worker's ancestor check rejects these targets. Find them without a build.
+
+    Main covers theories such as Set. The dataset's Ramsey theory imports
+    HOL-Library.Ramsey, which has the same name and proves the same theorem.
+    """
+    return theory_name in MAIN_THEORIES or theory_name in map(theory_base_name, imports)
+
+
+def already_loaded_message(theory_name: str) -> str:
+    return (f"Isabelle's Main or the target's own imports already load a theory {theory_name} "
+            "with its proofs, so the target cannot be checked in isolation")
 
 
 def forbidden_fact_names(context) -> list[str]:
@@ -179,10 +192,7 @@ def resolve_imports(source: str, config: DspConfig, *, theory_name: str) -> tupl
     items = import_tokens(source)
     original = [item.text.strip('"') for item in items]
     resolved = [config.theory_imports.get(name, name) for name in original]
-    def basename(name):
-        leaf = name.rsplit("/", 1)[-1]
-        return (leaf[:-4] if leaf.endswith(".thy") else leaf).rsplit(".", 1)[-1]
-    if any(basename(name) == theory_name for name in resolved):
+    if any(theory_base_name(name) == theory_name for name in resolved):
         raise NativeFailure("context_error", "cannot import the selected target theory into native search")
     sessions = list(config.session_dependencies)
     for name in resolved:

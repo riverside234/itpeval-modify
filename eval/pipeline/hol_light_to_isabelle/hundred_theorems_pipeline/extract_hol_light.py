@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.aligned_data import LAST_JSON_ID
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.extract_hol_light import build_record as _build_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.theory_context import validate_context
 from .aligned_data import list_topics, load_topic, raw_inputs
@@ -20,6 +21,13 @@ from ..isabelle_references import add_argument, reference_output
 DEFAULT_OUTPUT = RESULTS_DIR + "/hundred_theorems_v2_records.jsonl"
 
 
+def input_source(topic) -> str:
+    # The saved Sketches of the older topics depend on this text, so it stays the same.
+    if topic.theorem_id <= LAST_JSON_ID:
+        return "eval/data/proofs.json:hol-light + eval/data/stmts.json:hol-light,isabelle"
+    return f"{topic.data_dir}/proofs:hol-light + {topic.data_dir}/stmts:hol-light,isabelle"
+
+
 def build_record(topic, target: Target, *, proofs=None, masked=None, isabelle_reference_proofs=False) -> dict:
     proofs = proofs if proofs is not None else inventory_hol_declarations(topic.hol_light_proof_content,masked=False)
     masked = masked if masked is not None else inventory_hol_declarations(topic.hol_light_stmt_content,masked=True)
@@ -27,10 +35,10 @@ def build_record(topic, target: Target, *, proofs=None, masked=None, isabelle_re
                            isabelle_reference_proofs=isabelle_reference_proofs)
     _,source,target_input = raw_inputs(topic.theorem_id)
     record["metadata"].update({
-        "raw_hol_light_stmt_sha256":sha256(source["content"]),
-        "raw_isabelle_stmt_sha256":sha256(target_input["content"]),
+        "raw_hol_light_stmt_sha256":sha256(source),
+        "raw_isabelle_stmt_sha256":sha256(target_input),
         "proof_masking_version": MASKING_VERSION,
-        "input_source":"eval/data/proofs.json:hol-light + eval/data/stmts.json:hol-light,isabelle",
+        "input_source": input_source(topic),
     })
     validate_context(record)
     return record
@@ -88,7 +96,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-root",help=f"Lab repo: {LAB_REPO_ROOT}")
     parser.add_argument("--topic")
-    parser.add_argument("--id",type=int,help="Aligned theorem_id from inventory, not the filename's 001-100 number.")
+    parser.add_argument("--id",type=int,help="theorem_id from manifests/hundred_topics.json, not the filename's 001-100 number.")
     parser.add_argument("--all-topics",action="store_true")
     parser.add_argument("--target-key")
     parser.add_argument("--all-targets",action="store_true")

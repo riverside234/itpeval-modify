@@ -123,9 +123,9 @@ def write_report(path, *, sample, arm, output, duration, summary=None, outcomes=
              f"Elapsed time **{duration:.1f} s** this invocation", ""]
     excluded = sample.get("excluded")
     if excluded:
-        lines += [f"The population leaves out {sum(excluded.values())} extracted targets from theories in "
-                  f"Isabelle's Main ({', '.join(f'`{name}`' for name in sorted(excluded))}). Isabelle always "
-                  "loads their proofs, so they cannot be checked in isolation.", ""]
+        lines += [f"The population leaves out {sum(excluded.values())} extracted targets, because Isabelle already "
+                  f"loads their theory with its proofs ({', '.join(f'`{name}`' for name in sorted(excluded))}). "
+                  "They cannot be checked in isolation.", ""]
     failures = {}
     if error:
         lines.append(f"**Run stopped.** {error}")

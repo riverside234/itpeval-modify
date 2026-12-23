@@ -19,7 +19,9 @@ from ..babel_formal_pipeline.v2_dsp.generate_sketch import generate_sketches, va
 from ..babel_formal_pipeline.v2_dsp.input_contract import (
     clean_record, envelope, load_inputs, proof_completion_summary, validate_artifacts,
 )
-from ..babel_formal_pipeline.v2_dsp.native_search import NativeFailure, inherited_by_main, inherited_message
+from ..babel_formal_pipeline.v2_dsp.native_search import (
+    NativeFailure, already_loaded, already_loaded_message, imports_of,
+)
 from ..babel_formal_pipeline.v2_dsp.parallel import (
     add_parallel_arguments, completed_jobs, parallel_options, plan_parallel, prepare_batch,
 )
@@ -88,9 +90,9 @@ def check_native(prepared, *, arm, config, plan, output, sample_cache=None):
     for i, (row, report, _) in enumerate(prepared):
         if report["status"] == "failed":
             continue
-        theory = validate_context(row).theory_name
-        if inherited_by_main(theory):
-            mark_failure(report, "unavailable_context", inherited_message(theory))
+        context = validate_context(row)
+        if already_loaded(context.theory_name, imports_of(context.prefix)):
+            mark_failure(report, "unavailable_context", already_loaded_message(context.theory_name))
         else:
             valid.append(i)
     if not valid:

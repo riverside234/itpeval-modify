@@ -12,32 +12,54 @@ then feed either the ITPEval baseline or the DSP baseline.
 
 ## Inputs and alignment
 
-Use the aligned `eval/data/proofs.json` and `eval/data/stmts.json` records
-whose source is `hundred-theorems`. Only HOL Light completed proofs are read.
+The pipeline reads the files in `data/hundred-theorems` directly: the HOL
+Light proofs and the masked statements of both provers. It uses all **79
+topics** that have a HOL Light and an Isabelle file. A missing Lean 4 or Rocq
+file does not matter. Only HOL Light completed proofs are read.
 The [optional reference proof mode](../README.md#include-isabelle-helper-proofs-in-the-model-context) uses aligned earlier Isabelle proofs in model prompts. The default reference context is masked.
 
-The current aligned inputs contain **58 file groups**. A target needs the
-same theorem on both sides of a group, and 24 groups provide **157 targets**.
+`manifests/hundred_topics.json` gives each topic its `theorem_id`. The 58
+topics that `eval/data` also contains keep their IDs 17–74, and their text is the
+same there. The other 21 topics have the IDs 391–411. To use a new topic, add
+its files and give it the next free ID.
+
+A target needs the same theorem in both files of a topic. 39 topics provide
+**353 targets**.
 
 | Pairs | Count |
 |---|---:|
-| Same name on both sides, ignoring case | 93 |
-| Different names, listed in `manifests/hundred_targets.json` | 64 |
+| Same name on both sides, ignoring case | 224 |
+| Different names, listed in `manifests/hundred_targets.json` | 129 |
 
-They include helper lemmas from the library files, so they are not 157
-statements of the famous 100 theorems. The 24 pairs in `Set` can never be
-checked, because every Isabelle session already contains that theory. This
-leaves 133 targets for experiments.
+They include helper lemmas from the library files, so they are not 353
+statements of the famous 100 theorems. Isabelle cannot check 25 of them in
+isolation, because it already loads their theory with its proofs. `Set` (24
+pairs) belongs to Main, and `Ramsey` (1 pair) imports the library theory of the
+same name. This leaves 328 targets for experiments.
 
-The other 34 groups have no pair.
+The other 40 topics have no pair.
 
-| Reason | Groups |
+| Reason | Topics |
 |---|---|
-| The Isabelle file does not contain the HOL Light theorem | 002, 004, 010, 017, 025, 026, 035, 042, 051, 057, 064, 066, 071, 073, 075, 079, 085, 091, 097 |
-| The two statements differ too much for a direct translation | 037, 046, 054, 061, 072, 090 |
+| The Isabelle file does not contain the HOL Light theorem | 002, 004, 010, 012, 017, 025, 026, 035, 042, 048, 051, 057, 064, 066, 071, 073, 075, 079, 085, 087, 091, 097 |
+| The two statements differ too much for a direct translation | 021, 037, 046, 054, 061, 072, 082, 090, 099 |
 | The HOL Light theorem is computed by a program and has no literal statement | 014 |
 | The Isabelle file has no named theorem | 001, 093, 096 |
 | The Isabelle theory belongs to Main | 044, 058, 060, 063, 069 |
+
+A matching name is not enough, so the pairs of the 21 newer topics were also
+compared by statement. In topic 013, four Isabelle lemmas about the union or
+intersection of a family of sets had matched HOL Light theorems about two
+sets. They are now paired with the HOL Light theorems about a family. Three
+kinds of theorems are left out on purpose:
+
+- The two provers use different models. This excludes Buffon's needle in topic
+  099: HOL Light takes two independent random variables on any probability
+  space, and Isabelle one fixed measure on position and angle.
+- HOL Light proves more than Isabelle. This excludes `TRISECT_60_DEGREES` in
+  topic 008 and the cube dissection theorem in topic 082.
+- The Isabelle imports already prove the theorem. This excludes the
+  transcendence of e and π in topic 056. Topics 067 and 053 provide them.
 
 All matches have `semantic_alignment_verified=false`. The renamed pairs were
 chosen by comparing both statements and still need a human review. Three
@@ -80,7 +102,11 @@ and implicit dot proofs before they enter a reference context. For residual
 OCaml tuple/local proof producers, a literal combined proposition is retained
 when available. Dynamic proof-producing functions without a literal statement
 are omitted. Quoted formulas, nested comments, and document cartouches are
-handled lexically.
+handled lexically. Topics 031 and 067 prove their theorems with their own
+`PROVE` function, partly inside OCaml modules. The loader rewrites these as
+plain `prove` declarations. It also removes document tags such as
+`\<^marker>\<open>tag important\<close>` from the newer Isabelle files.
+Neither step changes the older topics.
 
 Isabelle `by sorry` becomes a canonical `sorry` placeholder. The repair
 preserves theorem names, attributes, private modifiers, definitions, and
@@ -116,7 +142,7 @@ Defaults:
 ```text
 eval/results/hol_light_to_isabelle_v2/hundred-theorems/
 ├── inventory.json                         # explicitly requested above
-├── hundred_theorems_v2_records.jsonl       # 157 records for current inputs
+├── hundred_theorems_v2_records.jsonl       # 353 records for current inputs
 ├── hundred_theorems_v2_records.jsonl.coverage.json
 ├── hundred_theorems_v2_drafts.jsonl
 ├── v2-itpeval/
@@ -126,7 +152,8 @@ eval/results/hol_light_to_isabelle_v2/hundred-theorems/
 The coverage report includes every selected file group and any skipped
 target/error. `--fail-fast` stops extraction on the first parser/context error.
 `--topic` expects the complete title printed by inventory. `--id` is the
-aligned JSON `theorem_id` (17–74 here), not the leading 001–100 filename number.
+`theorem_id` from `manifests/hundred_topics.json`, not the leading 001–100
+filename number.
 
 To prepare just one target instead:
 
@@ -293,7 +320,7 @@ target context as accepted. Run the shared `v2_dsp.lab_preflight --dataset both 
 from the Babel package for a consolidated report under
 `eval/preflight_results/isabelle2026/`; see the linked guide for the full command.
 
-The local regression suite validates all 58 aligned groups, the 157 emitted
+The local regression suite validates all 79 topics, the 353 emitted
 contexts, compatibility paths, visible-only Draft generation, both handoffs,
 and the native checker using fake transports. Native Isabelle2026 and live API experiments
 still require the lab environment.
@@ -302,9 +329,10 @@ The default backend remains in `v2_dsp/`. Original DSP/PISA/Isabelle2021 is pres
 in the separate `v2_dsp_pisa/` frontend, with `v2_dsp_2021.example.json` and isolated
 outputs. Neither DSP backend performs separate replay verification. See the
 [Babel guide](../babel_formal_pipeline/v2_dsp/README.md) for the full
-`--dataset both --all-targets --expected-contexts 320` lab command. Matching AFP
-sources are required for 42 Hundred candidates; the 24 inherited core Set targets
-are reported separately as unavailable context in preflight.
+`--dataset both --all-targets --expected-contexts 516` lab command. Matching AFP
+sources are required for 128 Hundred candidates; the 25 targets of the already
+loaded theories `Set` and `Ramsey` are reported separately as unavailable
+context in preflight.
 
 The November 2 context fixes preserve lifting registration commands during proof
 masking (`hundred_theorems_repair_p3`). Re-extract older factor/remainder Polynomial

@@ -1,4 +1,5 @@
 """Pinned full-source installation and independent unavailable-context reporting."""
+from collections import Counter
 import contextlib
 import hashlib
 import io
@@ -175,17 +176,18 @@ class UnavailableContextTests(unittest.TestCase):
         self.assertEqual(list(key(records[1])), result["checks"][-1]["target"])
         self.assertTrue(result["ok"])
 
-    def test_catalog_identifies_24_set_targets_and_42_distinct_afp_targets(self):
+    def test_catalog_separates_loaded_theories_from_afp_targets(self):
         records, _, issues = lab.discover_records(all_targets=True)
         self.assertFalse(issues)
         plan = lab.dependency_plan(records, lab.DspConfig())
         inherited = {tuple(row) for row in plan["known_inherited_targets"]}
         afp = {key(row) for row in records
                if plan["topics"][row["source"] + "/" + row["topic"]]["required_afp_sessions"]}
-        self.assertEqual(24, len(inherited))
-        self.assertEqual(42, len(afp))
+        self.assertEqual({"031_ramsey_s_theorem": 1, "052_the_number_of_subsets_of_a_set": 24},
+                         Counter(topic for _, _, topic, _ in inherited))
+        self.assertEqual(128, len(afp))
         self.assertFalse(inherited & afp)
-        self.assertEqual(320, len(records))
+        self.assertEqual(516, len(records))
 
 
 if __name__ == "__main__":

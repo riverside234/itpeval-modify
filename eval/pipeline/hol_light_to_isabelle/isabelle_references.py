@@ -9,8 +9,9 @@ from pathlib import Path
 
 from eval.pipeline.config import PROOFS_JSON
 
+from .babel_formal_pipeline.aligned_data import LAST_JSON_ID
 from .babel_formal_pipeline.common import repo_path, sha256
-from .babel_formal_pipeline.isabelle_syntax import inventory_isabelle_declarations, tokens
+from .babel_formal_pipeline.isabelle_syntax import inventory_isabelle_declarations, remove_document_tags, tokens
 
 REFERENCE_FIELD = "isabelle_reference_proofs"
 REFERENCE_MODE = "isabelle_reference_proofs_v1"
@@ -66,7 +67,7 @@ def store_context(record, text, proofs, *, status="matched"):
 def _aligned_isabelle_proofs(path):
     result = {}
     for row in json.loads(path.read_text(encoding="utf-8")):
-        if row.get("prover") != "isabelle" or row.get("source") not in {"babel-formal", "hundred-theorems"}:
+        if row.get("prover") != "isabelle" or row.get("source") != "babel-formal":
             continue
         key = (row["source"], int(row["theorem_id"]))
         if key in result:
@@ -76,11 +77,20 @@ def _aligned_isabelle_proofs(path):
 
 
 def aligned_isabelle_proof(topic):
-    row = _aligned_isabelle_proofs(PROOFS_JSON).get((topic.source, topic.theorem_id))
-    if (row is None or row.get("title") != topic.topic or row.get("tier") != topic.tier
-            or not isinstance(row.get("content"), str) or not row["content"].strip()):
+    content = None
+    if topic.data_dir:
+        path = repo_path(topic.proof_file("isabelle"))
+        if path.is_file():
+            content = path.read_text(encoding="utf-8")
+            if topic.theorem_id > LAST_JSON_ID:
+                content = remove_document_tags(content)
+    else:
+        row = _aligned_isabelle_proofs(PROOFS_JSON).get((topic.source, topic.theorem_id))
+        if row is not None and row.get("title") == topic.topic and row.get("tier") == topic.tier:
+            content = row.get("content")
+    if not isinstance(content, str) or not content.strip():
         raise ValueError(f"missing or mismatched Isabelle proof variant for {topic.topic}")
-    return row["content"], f"eval/data/proofs.json:{topic.source}:{topic.theorem_id}:isabelle"
+    return content, topic.proof_origin("isabelle")
 
 
 def paired_proof_file(statement_path):

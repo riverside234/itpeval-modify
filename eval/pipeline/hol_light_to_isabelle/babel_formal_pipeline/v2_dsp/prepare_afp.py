@@ -23,7 +23,14 @@ DEFAULT_CONFIG = "eval/configs/hol_light_to_isabelle/v2_dsp_2026.local.json"
 REQUIRED_THEORIES = {"Triangle": "Angles", "Cayley_Hamilton": "Square_Matrix",
                      "Pratt_Certificate": "Pratt_Certificate",
                      "Liouville_Numbers": "Liouville_Numbers_Misc", "Perfect-Number-Thm": "Sigma",
-                     "Koenigsberg_Friendship": "MoreGraph"}
+                     "Koenigsberg_Friendship": "MoreGraph",
+                     "Algebraic_Numbers": "Algebraic_Numbers", "Dirichlet_Series": "Dirichlet_Product",
+                     "E_Transcendental": "E_Transcendental", "Fourier": "Fourier_Aux2", "Green": "Paths",
+                     "Hermite_Lindemann": "Misc_HLW", "Morley_Theorem": "Complex_Axial_Symmetry",
+                     "Pi_Transcendental": "Pi_Transcendental", "Picks_Theorem": "Elementary_Triangle_Area",
+                     "Polynomial_Interpolation": "Ring_Hom_Poly", "Prime_Harmonic_Series": "Squarefree_Nat",
+                     "Prime_Number_Theorem": "Newman_Ingham_Tauberian",
+                     "Symmetric_Polynomials": "Symmetric_Polynomials", "Tarskis_Geometry": "Metric"}
 
 
 def atomic_json(path: Path, data):

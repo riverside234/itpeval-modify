@@ -8,11 +8,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from eval.pipeline.config import PROOFS_JSON, STMTS_JSON
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline import common as shared_common
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.aligned_data import LAST_JSON_ID
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.isabelle_syntax import (
-    inventory_isabelle_declarations, tokens as isabelle_tokens,
+    inventory_isabelle_declarations, remove_document_tags, tokens as isabelle_tokens,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.theory_context import validate_context
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import AFP_SESSIONS, resolve_imports
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.prepare_afp import REQUIRED_THEORIES
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline import (
     aligned_data, extract_hol_light, inventory, manifest,
 )
@@ -21,7 +26,7 @@ from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.common import
 )
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.generate_draft import generate_drafts
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.hol_syntax import (
-    inventory_hol_declarations, mask_reference, tokens as hol_tokens,
+    inventory_hol_declarations, mask_reference, plain_source, tokens as hol_tokens,
 )
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.masking import mask_isabelle_reference
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.prompt import build_draft_prompt
@@ -44,14 +49,83 @@ class DataTests(unittest.TestCase):
         cls.records = extract_hol_light.extract_records(report=cls.report)
 
     def test_entire_aligned_cohort_is_audited(self):
-        self.assertEqual(58, len(self.rows))
+        self.assertEqual(79, len(self.rows))
         self.assertFalse([row for row in self.rows if row["error"]])
-        self.assertEqual(99, self.report["candidate_count"])
-        self.assertEqual(157, len(self.records))
+        self.assertEqual(234, self.report["candidate_count"])
+        self.assertEqual(353, len(self.records))
+        self.assertEqual(157, sum(row["theorem_id"] <= LAST_JSON_ID for row in self.records))
+        self.assertEqual(39, len({row["topic"] for row in self.records}))
         self.assertFalse([row for row in self.report["file_groups"] if row["issues"]])
         self.assertEqual(len(self.records), len({shared_common.key(row) for row in self.records}))
         self.assertTrue(all(row["source"] == SOURCE for row in self.records))
         self.assertTrue(all(not row["semantic_alignment_verified"] for row in self.records))
+
+    def test_topics_are_all_files_with_both_provers_and_keep_their_ids(self):
+        shared = None
+        for kind in ("proofs", "stmts"):
+            for prover, suffix in aligned_data.FILE_SUFFIX.items():
+                names = {path.stem for path in repo_path(f"{aligned_data.DATA_DIR}/{kind}/{prover}").glob("*" + suffix)}
+                shared = names if shared is None else shared & names
+        topics = aligned_data.topic_ids()
+        self.assertEqual(shared, set(topics.values()))
+        self.assertEqual(set(range(17, 75)) | set(range(391, 412)), set(topics))
+        # The older topics keep the ID and the content that eval/data has for them.
+        saved = {}
+        for kind, path in (("proofs", PROOFS_JSON), ("stmts", STMTS_JSON)):
+            for row in json.loads(path.read_text(encoding="utf-8")):
+                if row["source"] == SOURCE:
+                    saved[row["theorem_id"], kind, row["prover"]] = row
+        for tid in range(17, 75):
+            inputs = [saved[tid, *name] for name in (("proofs", "hol-light"), ("stmts", "hol-light"), ("stmts", "isabelle"))]
+            self.assertEqual({topics[tid]}, {row["title"] for row in inputs})
+            self.assertEqual(tuple(row["content"] for row in inputs), aligned_data.raw_inputs(tid))
+
+    def test_a_missing_or_empty_file_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "missing Hundred Theorems file .*stmts/isabelle/999_absent.thy"):
+            aligned_data.read_file("999_absent", "stmts", "isabelle")
+        with patch.object(Path, "read_text", return_value=" \n"), self.assertRaisesRegex(ValueError, "empty Hundred"):
+            aligned_data.read_file("030_the_ballot_problem", "proofs", "hol-light")
+
+    def test_records_name_the_source_of_their_input(self):
+        # Saved Sketches of the older targets are only reused while these labels stay the same.
+        for record in self.records:
+            expected = ("eval/data/proofs.json:hol-light + eval/data/stmts.json:hol-light,isabelle"
+                        if record["theorem_id"] <= LAST_JSON_ID else
+                        "data/hundred-theorems/proofs:hol-light + data/hundred-theorems/stmts:hol-light,isabelle")
+            self.assertEqual(expected, record["metadata"]["input_source"])
+        old, new = aligned_data.load_topic(21), aligned_data.load_topic(393)
+        self.assertEqual("eval/data/proofs.json:hundred-theorems:21:hol-light", old.proof_origin("hol-light"))
+        self.assertEqual("data/hundred-theorems/proofs/hol-light/009_the_area_of_a_circle.ml",
+                         new.proof_origin("hol-light"))
+
+    def test_union_of_two_sets_is_not_paired_with_union_of_a_family(self):
+        pairs = {row["isabelle_target_name"]: row["hol_light_target_name"] for row in self.records
+                 if row["topic"] == "013_polyhedron_formula"}
+        for target, source in (("hyperplane_cell_Int", "HYPERPLANE_CELL_INTER"),
+                               ("hyperplane_cell_Inter", "HYPERPLANE_CELL_INTERS"),
+                               ("hyperplane_cellcomplex_Un", "HYPERPLANE_CELLCOMPLEX_UNION"),
+                               ("hyperplane_cellcomplex_Union", "HYPERPLANE_CELLCOMPLEX_UNIONS"),
+                               ("hyperplane_cellcomplex_Int", "HYPERPLANE_CELLCOMPLEX_INTER"),
+                               ("hyperplane_cellcomplex_Inter", "HYPERPLANE_CELLCOMPLEX_INTERS"),
+                               ("Euler_characteristic_cellcomplex_Un", "EULER_CHARACTERISTIC_CELLCOMPLEX_UNION"),
+                               ("Euler_characteristic_cellcomplex_Union", "EULER_CHARACTERISTIC_CELLCOMPLEX_UNIONS")):
+            self.assertEqual(source, pairs[target])
+        self.assertEqual(len(pairs), len(set(pairs.values())))
+
+    def test_every_import_of_a_target_names_its_session(self):
+        topics = {row["topic"]: row for row in self.records}
+        sessions = set()
+        for topic, row in topics.items():
+            with self.subTest(topic=topic):
+                context = validate_context(row)
+                name = "" if topic == "031_ramsey_s_theorem" else context.theory_name
+                _, resolution = resolve_imports(context.prefix, DspConfig(), theory_name=name)
+                self.assertFalse([item for item in resolution["resolved_imports"]
+                                  if item not in {"Main", "Complex_Main"} and "." not in item])
+                sessions |= set(resolution["session_dependencies"])
+        distribution = {name for name in sessions if name.startswith("HOL")}
+        self.assertEqual(set(), sessions - distribution - AFP_SESSIONS)
+        self.assertEqual(set(), sessions - distribution - set(REQUIRED_THEORIES))
 
     def test_reviewed_manifest_renames_and_removes_automatic_pairs(self):
         targets = manifest.load_targets()
@@ -76,7 +150,9 @@ class DataTests(unittest.TestCase):
         for tid, _ in aligned_data.list_topics():
             with self.subTest(theorem_id=tid):
                 topic = aligned_data.load_topic(tid)
-                raw = aligned_data.raw_inputs(tid)[2]["content"]
+                raw = aligned_data.raw_inputs(tid)[2]
+                if tid > LAST_JSON_ID:
+                    raw = remove_document_tags(raw)
                 self.assertEqual(
                     [d.name for d in inventory_isabelle_declarations(raw)],
                     [d.name for d in inventory_isabelle_declarations(topic.isabelle_stmt_content)])
@@ -157,6 +233,35 @@ class DataTests(unittest.TestCase):
         self.assertNotIn("ALL_TAC", masked)
         dynamic = "let RULE tm = prove(tm, SOME_TAC);;"
         self.assertNotIn("SOME_TAC", mask_reference(dynamic))
+
+    def test_document_tags_do_not_hide_theorem_names(self):
+        raw = ('theory Example imports Main begin\n'
+               'corollary\\<^marker>\\<open>tag unimportant\\<close> area:\n  "True"\n  by simp\n'
+               'lemma\\<^marker>\u2039tag important\u203a volume: "True" by simp\nend\n')
+        self.assertFalse(inventory_isabelle_declarations(raw))
+        plain = remove_document_tags(raw)
+        self.assertEqual(["area", "volume"], [d.name for d in inventory_isabelle_declarations(plain)])
+        self.assertEqual(raw.count("\n"), plain.count("\n"))
+        names = {d.name for d in inventory_isabelle_declarations(aligned_data.load_topic(393).isabelle_stmt_content)}
+        self.assertLessEqual({"circle_area", "sphere_volume"}, names)
+
+    def test_own_prove_functions_and_modules_are_read_as_declarations(self):
+        q = chr(96)
+        source = (f"let PROVE = prove;;\nmodule First = struct\n\nlet A = PROVE\n  ({q}P x{q},\n   ALL_TAC)\n"
+                  f"let helper = [A; A]\nend;;\nlet B = PROVE({q}Q x{q}, MATCH_ACCEPT_TAC First.A);;\n")
+        plain = plain_source(source)
+        self.assertEqual(source.count("\n"), plain.count("\n"))
+        self.assertNotIn("PROVE", plain)
+        self.assertNotIn("First", plain)
+        found = inventory_hol_declarations(plain, masked=False)
+        self.assertEqual(["A", "B"], [d.name for d in found])
+        self.assertEqual(["P x", "Q x"], [d.statement for d in found])
+        masked = mask_reference(plain)
+        self.assertEqual(["A", "B"], [d.name for d in inventory_hol_declarations(masked, masked=True)])
+        self.assertNotIn("_TAC", masked)
+        # Files that need no rewriting keep their exact text.
+        ordinary = f"let A = prove({q}P x{q}, ALL_TAC);;\n"
+        self.assertIs(ordinary, plain_source(ordinary))
 
     def test_duplicate_and_case_ambiguous_names_are_excluded(self):
         q = chr(96)
@@ -291,11 +396,11 @@ class StageTests(unittest.TestCase):
             [sys.executable,"-B","-m",H+".extract_hol_light",
              "--all-topics","--all-targets","--output",str(output)],
             capture_output=True,text=True,check=True,timeout=60)
-        self.assertIn("Wrote 157",completed.stdout)
-        self.assertEqual(157,len(read_jsonl(output)))
+        self.assertIn("Wrote 353",completed.stdout)
+        self.assertEqual(353,len(read_jsonl(output)))
         report = json.loads(Path(str(output)+".coverage.json").read_text(encoding="utf-8"))
-        self.assertEqual(58,report["selected_file_groups"])
-        self.assertEqual(157,report["record_count"])
+        self.assertEqual(79,report["selected_file_groups"])
+        self.assertEqual(353,report["record_count"])
         self.assertFalse([row for row in report["file_groups"] if row["issues"]])
 
 

@@ -28,12 +28,12 @@ seed for another concurrent evaluation of the same dataset.
 | Dataset | Largest `--count` |
 |---|---:|
 | `babel-formal` | 163 |
-| `hundred-theorems` | 133 |
+| `hundred-theorems` | 328 |
 | `most-match` | 353 |
 
 A target needs the same theorem in the HOL Light file and in its paired
-Isabelle file. Targets from Isabelle's own `Main` are left out because their
-original proofs are always loaded. This affects the 24 `Set` pairs of
+Isabelle file. Targets are left out if Isabelle already loads their theory with
+its original proofs. This affects the 24 `Set` pairs and the `Ramsey` pair of
 [Hundred Theorems](../pipeline/hol_light_to_isabelle/hundred_theorems_pipeline/README.md#inputs-and-alignment).
 
 ## Build on the lab
@@ -41,20 +41,25 @@ original proofs are always loaded. This affects the 24 `Set` pairs of
 Compiling the Isabelle libraries takes most of the setup time, so run the full
 build on the lab computer. This command compiles the native adapter, builds one
 heap for each set of original imports, runs the proof controls, and opens all
-157 contexts. It sends no model requests.
+353 contexts. It sends no model requests.
 
 ~~~bash
 python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
   --expected-root "$PWD" --dataset hundred-theorems --all-targets \
   --config eval/configs/hol_light_to_isabelle/v2_dsp_2026.local.json \
-  --workers 60 --expected-contexts 157
+  --workers 60 --expected-contexts 353
 ~~~
 
 Sampled runs with the same config reuse these heaps. A change to the Python code
 keeps them. A change to the Isabelle sources in the adapter's `native/` folder,
 to the session roots, or to `--dependency-threads` rebuilds them once. Commit the
 compact report under `eval/preflight_results/isabelle2026/` to share the outcome.
-The 24 `Set` contexts appear there as unavailable.
+The 24 `Set` contexts and the `Ramsey` context appear there as unavailable.
+
+Some targets import large libraries such as `HOL-Probability` and
+`Algebraic_Numbers`, so the first build can take long. It stops after two hours
+(`dependency_timeout_s` in the config). Finished heaps are kept, so run the same
+command again to continue.
 
 No other computer needs a build. The unit tests and `--inspect-only` run
 without Isabelle.

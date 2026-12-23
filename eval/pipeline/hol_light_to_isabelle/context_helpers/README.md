@@ -170,7 +170,8 @@ performs fact lookup without model calls or proof search. The report is in
 context-native/inspection.jsonl. It includes the snapshot-to-native selection
 change and reports when a candidate is unavailable, dynamic or too large.
 Every worker inherits Isabelle's Main. Targets from a theory in Main, such as
-`Set`, are recorded as `unavailable_context`.
+`Set`, are recorded as `unavailable_context`. So are targets whose imports load
+a theory with the same name, such as `Ramsey`.
 
 Run the paired sketches with one shared configuration:
 

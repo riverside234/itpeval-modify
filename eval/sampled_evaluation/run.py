@@ -19,7 +19,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.completion_config import (
     DEFAULT_PROFILE, add_completion_arguments, resolve_completion,
 )
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure, inherited_by_main
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure, already_loaded
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.parallel import (
     MAX_WORKERS, add_parallel_arguments, parallel_options,
 )
@@ -49,11 +49,11 @@ REPORTS = Path("eval-res")
 
 
 def evaluable_targets(extracted):
-    """Leave out targets from Isabelle's Main, whose own proofs are always loaded."""
+    """Leave out targets whose own theory Isabelle already loads with its proofs."""
     population, excluded = {}, Counter()
     for row in extracted:
-        theory, _ = theory_header(row["isabelle_theory_template"])
-        if inherited_by_main(theory):
+        theory, imports = theory_header(row["isabelle_theory_template"])
+        if already_loaded(theory, imports):
             excluded[theory] += 1
         else:
             population[key(row)] = row
@@ -112,8 +112,8 @@ def load_sample(run, *, dataset, count, seed):
         message = (f"requested {count} distinct targets, but {dataset} has {len(population)}. "
                    "A target needs the same theorem in the HOL Light file and in its paired Isabelle file")
         if excluded:
-            message += (f". Another {sum(excluded.values())} pairs come from theories in Isabelle's Main "
-                        f"({', '.join(sorted(excluded))}) and cannot be checked in isolation")
+            message += (f". Another {sum(excluded.values())} pairs cannot be checked in isolation, because Isabelle "
+                        f"already loads their theory with its proofs ({', '.join(sorted(excluded))})")
         raise ValueError(message)
     # Request a fixed permutation. random.sample(population, k) can change
     # algorithms when k increases, so two different counts need not nest.

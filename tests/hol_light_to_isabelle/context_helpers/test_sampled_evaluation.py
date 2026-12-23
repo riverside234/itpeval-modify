@@ -79,16 +79,17 @@ class SampledEvaluationTests(unittest.TestCase):
             self.assertEqual(6, len(larger))
             self.assertIsNone(info["parent_sample"])
 
-    def test_targets_from_main_are_left_out_and_the_limit_is_explained(self):
-        topics = "052_the_number_of_subsets_of_a_set", "030_the_ballot_problem"
+    def test_targets_of_loaded_theories_are_left_out_and_the_limit_is_explained(self):
+        # Set belongs to Main. The dataset's Ramsey theory imports the library theory of the same name.
+        topics = "052_the_number_of_subsets_of_a_set", "030_the_ballot_problem", "031_ramsey_s_theorem"
         population = [row for topic in topics for row in extract_hundred(topic=topic)]
         options = {"dataset": "hundred-theorems", "seed": 1}
         with patch.dict(runner.EXTRACT, {"hundred-theorems": lambda: population}):
             records, sample = runner.load_sample(self.work / "n4", count=4, **options)
             self.assertEqual({topics[1]}, {row["topic"] for row in records})
             self.assertEqual(4, sample["population"])
-            self.assertEqual({"Set": 24}, sample["excluded"])
-            with self.assertRaisesRegex(ValueError, r"requested 5 .* has 4\. .*24 pairs .*Isabelle's Main \(Set\)"):
+            self.assertEqual({"Ramsey": 1, "Set": 24}, sample["excluded"])
+            with self.assertRaisesRegex(ValueError, r"requested 5 .* has 4\. .*25 pairs .*its proofs \(Ramsey, Set\)"):
                 runner.load_sample(self.work / "n5", count=5, **options)
             # An older cohort that already contains such targets stays valid.
             legacy = self.work / "n2"

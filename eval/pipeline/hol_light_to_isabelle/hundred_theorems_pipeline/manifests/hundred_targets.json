@@ -605,6 +605,591 @@
       "status": "renamed_match",
       "semantic_alignment_verified": false,
       "notes": ""
+    },
+    {
+      "topic": "005_the_prime_number_theorem",
+      "target_key": "prime_number_theorem'''",
+      "hol_light_target_name": "PNT",
+      "isabelle_target_name": "prime_number_theorem'''",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "005_the_prime_number_theorem",
+      "target_key": "Mertens_convergent",
+      "hol_light_target_name": "MERTENS_LIMIT",
+      "isabelle_target_name": "Mertens_convergent",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "005_the_prime_number_theorem",
+      "target_key": "mertens_summable",
+      "hol_light_target_name": "MAIN_RESULT",
+      "isabelle_target_name": "mertens_summable",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "finite_set_has_max",
+      "hol_light_target_name": "FINITE_MAX",
+      "isabelle_target_name": "finite_set_has_max",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "in_radicals_smaller_order",
+      "hol_light_target_name": "IN_RADICALS_SMALLER",
+      "isabelle_target_name": "in_radicals_smaller_order",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "upmost_radical_sqrt2",
+      "hol_light_target_name": "RADICAL_TOP",
+      "isabelle_target_name": "upmost_radical_sqrt2",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "cubic_root_radical_sqrt_rational",
+      "hol_light_target_name": "CUBIC_ROOT_RATIONAL",
+      "isabelle_target_name": "cubic_root_radical_sqrt_rational",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "sqrt_roots",
+      "hol_light_target_name": "SQRT_CASES_LEMMA",
+      "isabelle_target_name": "sqrt_roots",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_linear_equation",
+      "hol_light_target_name": "RADICAL_LINEAR_EQUATION",
+      "isabelle_target_name": "radical_sqrt_linear_equation",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_simultaneous_linear_equation",
+      "hol_light_target_name": "RADICAL_SIMULTANEOUS_LINEAR_EQUATION",
+      "isabelle_target_name": "radical_sqrt_simultaneous_linear_equation",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_quadratic_equation",
+      "hol_light_target_name": "RADICAL_QUADRATIC_EQUATION",
+      "isabelle_target_name": "radical_sqrt_quadratic_equation",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_simultaneous_linear_quadratic",
+      "hol_light_target_name": "RADICAL_SIMULTANEOUS_LINEAR_QUADRATIC",
+      "isabelle_target_name": "radical_sqrt_simultaneous_linear_quadratic",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_simultaneous_quadratic_quadratic",
+      "hol_light_target_name": "RADICAL_SIMULTANEOUS_QUADRATIC_QUADRATIC",
+      "isabelle_target_name": "radical_sqrt_simultaneous_quadratic_quadratic",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_line_line_intersection",
+      "hol_light_target_name": "RADICAL_LINE_LINE_INTERSECTION",
+      "isabelle_target_name": "radical_sqrt_line_line_intersection",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_line_circle_intersection",
+      "hol_light_target_name": "RADICAL_LINE_CIRCLE_INTERSECTION",
+      "isabelle_target_name": "radical_sqrt_line_circle_intersection",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "radical_sqrt_circle_circle_intersection",
+      "hol_light_target_name": "RADICAL_CIRCLE_CIRCLE_INTERSECTION",
+      "isabelle_target_name": "radical_sqrt_circle_circle_intersection",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "constructible_radical_sqrt",
+      "hol_light_target_name": "CONSTRUCTIBLE_RADICAL",
+      "isabelle_target_name": "constructible_radical_sqrt",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "impossibility_of_doubling_the_cube_lemma",
+      "hol_light_target_name": "DOUBLE_THE_CUBE_ALGEBRA",
+      "isabelle_target_name": "impossibility_of_doubling_the_cube_lemma",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "impossibility_of_doubling_the_cube",
+      "hol_light_target_name": "DOUBLE_THE_CUBE",
+      "isabelle_target_name": "impossibility_of_doubling_the_cube",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c",
+      "target_key": "impossibility_of_trisecting_pi_over_3_lemma",
+      "hol_light_target_name": "TRISECT_60_DEGREES_ALGEBRA",
+      "isabelle_target_name": "impossibility_of_trisecting_pi_over_3_lemma",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "009_the_area_of_a_circle",
+      "target_key": "circle_area",
+      "hol_light_target_name": "AREA_BALL",
+      "isabelle_target_name": "circle_area",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "009_the_area_of_a_circle",
+      "target_key": "sphere_volume",
+      "hol_light_target_name": "VOLUME_BALL",
+      "isabelle_target_name": "sphere_volume",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_equiv_Un",
+      "hol_light_target_name": "HYPERPLANE_EQUIV_UNION",
+      "isabelle_target_name": "hyperplane_equiv_Un",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "Union_hyperplane_cells",
+      "hol_light_target_name": "UNIONS_HYPERPLANE_CELLS",
+      "isabelle_target_name": "Union_hyperplane_cells",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cell_singleton_cases",
+      "hol_light_target_name": "HYPERPLANE_CELL_SING_CASES",
+      "isabelle_target_name": "hyperplane_cell_singleton_cases",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cell_singleton",
+      "hol_light_target_name": "HYPERPLANE_CELL_SING",
+      "isabelle_target_name": "hyperplane_cell_singleton",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cell_Un",
+      "hol_light_target_name": "HYPERPLANE_CELL_UNION",
+      "isabelle_target_name": "hyperplane_cell_Un",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cell_Int_open_affine",
+      "hol_light_target_name": "HYPERPLANE_CELL_INTER_OPEN_AFFINE",
+      "isabelle_target_name": "hyperplane_cell_Int_open_affine",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cell_Inter",
+      "hol_light_target_name": "HYPERPLANE_CELL_INTERS",
+      "isabelle_target_name": "hyperplane_cell_Inter",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The names differ only by case, but Isabelle's hyperplane_cell_Inter takes a family of sets and HOL Light's HYPERPLANE_CELL_INTER takes two sets."
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cell_Int",
+      "hol_light_target_name": "HYPERPLANE_CELL_INTER",
+      "isabelle_target_name": "hyperplane_cell_Int",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cellcomplex_Union",
+      "hol_light_target_name": "HYPERPLANE_CELLCOMPLEX_UNIONS",
+      "isabelle_target_name": "hyperplane_cellcomplex_Union",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The names differ only by case, but Isabelle's hyperplane_cellcomplex_Union takes a family of sets and HOL Light's HYPERPLANE_CELLCOMPLEX_UNION takes two sets."
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cellcomplex_Un",
+      "hol_light_target_name": "HYPERPLANE_CELLCOMPLEX_UNION",
+      "isabelle_target_name": "hyperplane_cellcomplex_Un",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cellcomplex_Inter",
+      "hol_light_target_name": "HYPERPLANE_CELLCOMPLEX_INTERS",
+      "isabelle_target_name": "hyperplane_cellcomplex_Inter",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The names differ only by case, but Isabelle's hyperplane_cellcomplex_Inter takes a family of sets and HOL Light's HYPERPLANE_CELLCOMPLEX_INTER takes two sets."
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "hyperplane_cellcomplex_Int",
+      "hol_light_target_name": "HYPERPLANE_CELLCOMPLEX_INTER",
+      "isabelle_target_name": "hyperplane_cellcomplex_Int",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "Euler_characteristic_cell_Union",
+      "hol_light_target_name": "EULER_CHARACTERISTIC_CELL_UNIONS",
+      "isabelle_target_name": "Euler_characteristic_cell_Union",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "Euler_characteristic_cellcomplex_Union",
+      "hol_light_target_name": "EULER_CHARACTERISTIC_CELLCOMPLEX_UNIONS",
+      "isabelle_target_name": "Euler_characteristic_cellcomplex_Union",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The names differ only by case, but Isabelle's Euler_characteristic_cellcomplex_Union takes a family of sets and HOL Light's EULER_CHARACTERISTIC_CELLCOMPLEX_UNION takes two sets."
+    },
+    {
+      "topic": "013_polyhedron_formula",
+      "target_key": "Euler_characteristic_cellcomplex_Un",
+      "hol_light_target_name": "EULER_CHARACTERISTIC_CELLCOMPLEX_UNION",
+      "isabelle_target_name": "Euler_characteristic_cellcomplex_Un",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "036_brouwer_fixed_point_theorem",
+      "target_key": "retraction_openin_vimage_iff",
+      "hol_light_target_name": "RETRACTION_IMP_QUOTIENT_MAP_EXPLICIT",
+      "isabelle_target_name": "retraction_openin_vimage_iff",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "036_brouwer_fixed_point_theorem",
+      "target_key": "deformation_retract_imp_homotopy_eqv",
+      "hol_light_target_name": "DEFORMATION_RETRACT_IMP_HOMOTOPY_EQUIVALENT",
+      "isabelle_target_name": "deformation_retract_imp_homotopy_eqv",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "036_brouwer_fixed_point_theorem",
+      "target_key": "rel_frontier_retract_of_punctured_affine_hull",
+      "hol_light_target_name": "RELATIVE_FRONTIER_RETRACT_OF_PUNCTURED_AFFINE_HULL",
+      "isabelle_target_name": "rel_frontier_retract_of_punctured_affine_hull",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "036_brouwer_fixed_point_theorem",
+      "target_key": "rel_boundary_retract_of_punctured_affine_hull",
+      "hol_light_target_name": "RELATIVE_BOUNDARY_RETRACT_OF_PUNCTURED_AFFINE_HULL",
+      "isabelle_target_name": "rel_boundary_retract_of_punctured_affine_hull",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "036_brouwer_fixed_point_theorem",
+      "target_key": "homotopy_eqv_rel_frontier_punctured_convex",
+      "hol_light_target_name": "HOMOTOPY_EQUIVALENT_RELATIVE_FRONTIER_PUNCTURED_CONVEX",
+      "isabelle_target_name": "homotopy_eqv_rel_frontier_punctured_convex",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "036_brouwer_fixed_point_theorem",
+      "target_key": "homotopy_eqv_rel_frontier_punctured_affine_hull",
+      "hol_light_target_name": "HOMOTOPY_EQUIVALENT_RELATIVE_FRONTIER_PUNCTURED_AFFINE_HULL",
+      "isabelle_target_name": "homotopy_eqv_rel_frontier_punctured_affine_hull",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "053_pi_is_transcendental",
+      "target_key": "transcendental_pi",
+      "hol_light_target_name": "pi_is_transcendental",
+      "isabelle_target_name": "transcendental_pi",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "056_the_hermite-lindemann_transcendence_theorem",
+      "target_key": "Hermite_Lindemann_aux4",
+      "hol_light_target_name": "zero_sum_nonzero_algebraic_exp_algebraic",
+      "isabelle_target_name": "Hermite_Lindemann_aux4",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "056_the_hermite-lindemann_transcendence_theorem",
+      "target_key": "Hermite_Lindemann'",
+      "hol_light_target_name": "zero_sum_algebraic_exp_algebraic",
+      "isabelle_target_name": "Hermite_Lindemann'",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "067_e_is_transcendental",
+      "target_key": "e_transcendental_real",
+      "hol_light_target_name": "TRANSCENDENTAL_E",
+      "isabelle_target_name": "e_transcendental_real",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "integrable_sin_cx",
+      "hol_light_target_name": "REAL_INTEGRABLE_SIN_CX",
+      "isabelle_target_name": "integrable_sin_cx",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "integrable_cos_cx",
+      "hol_light_target_name": "REAL_INTEGRABLE_COS_CX",
+      "isabelle_target_name": "integrable_cos_cx",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "integral_tweak_ends",
+      "hol_light_target_name": "REAL_INTEGRAL_TWEAK_ENDS",
+      "isabelle_target_name": "integral_tweak_ends",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "Fourier_coefficient_diff",
+      "hol_light_target_name": "FOURIER_COEFFICIENT_SUB",
+      "isabelle_target_name": "Fourier_coefficient_diff",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "Dirichlet_kernel_minus",
+      "hol_light_target_name": "DIRICHLET_KERNEL_NEG",
+      "isabelle_target_name": "Dirichlet_kernel_minus",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "absolutely_integrable_mult_Dirichlet_kernel",
+      "hol_light_target_name": "ABSOLUTELY_REAL_INTEGRABLE_MUL_DIRICHLET_KERNEL",
+      "isabelle_target_name": "absolutely_integrable_mult_Dirichlet_kernel",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "bi_differentiable_Fourier_convergence_periodic",
+      "hol_light_target_name": "BIDIFFERENTIABLE_FOURIER_CONVERGENCE_PERIODIC",
+      "isabelle_target_name": "bi_differentiable_Fourier_convergence_periodic",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "absolutely_integrable_mult_Fejer_kernel",
+      "hol_light_target_name": "ABSOLUTELY_REAL_INTEGRABLE_MUL_FEJER_KERNEL",
+      "isabelle_target_name": "absolutely_integrable_mult_Fejer_kernel",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "has_integral_Fejer_kernel",
+      "hol_light_target_name": "HAS_REAL_INTEGRAL_FEJER_KERNEL",
+      "isabelle_target_name": "has_integral_Fejer_kernel",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "076_fourier_series",
+      "target_key": "has_integral_Fejer_kernel_half",
+      "hol_light_target_name": "HAS_REAL_INTEGRAL_FEJER_KERNEL_HALF",
+      "isabelle_target_name": "has_integral_Fejer_kernel_half",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "081_divergence_of_the_prime_reciprocal_series",
+      "target_key": "prime_harmonic_series_diverges",
+      "hol_light_target_name": "PRIMERECIP_DIVERGES",
+      "isabelle_target_name": "prime_harmonic_series_diverges",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "sign_changes_singleton",
+      "hol_light_target_name": "VARIATION_1",
+      "isabelle_target_name": "sign_changes_singleton",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "sign_changes_two",
+      "hol_light_target_name": "VARIATION_2",
+      "isabelle_target_name": "sign_changes_two",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "sign_changes_decompose",
+      "hol_light_target_name": "VARIATION_SPLIT_NUMSEG",
+      "isabelle_target_name": "sign_changes_decompose",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "even_sign_changes_iff",
+      "hol_light_target_name": "VARIATION_OPPOSITE_ENDS",
+      "isabelle_target_name": "even_sign_changes_iff",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "arthan",
+      "hol_light_target_name": "ARTHAN_LEMMA",
+      "isabelle_target_name": "arthan",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "odd_coeff_sign_changes_imp_pos_roots",
+      "hol_light_target_name": "ODD_VARIATION_POSITIVE_ROOT",
+      "isabelle_target_name": "odd_coeff_sign_changes_imp_pos_roots",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "100_descartes_rule_of_signs",
+      "target_key": "descartes_sign_rule",
+      "hol_light_target_name": "DESCARTES_RULE_OF_SIGNS",
+      "isabelle_target_name": "descartes_sign_rule",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
     }
   ]
 }
