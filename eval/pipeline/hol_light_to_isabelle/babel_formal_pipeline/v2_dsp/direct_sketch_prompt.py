@@ -1,106 +1,82 @@
 """Translate one completed HOL Light proof directly into an Isabelle2026 sketch."""
 from ..prompt import Prompt
-from ...context_helpers.prompts import BUNDLE_FIELD, direct_prompt_version, render_support
+from ...context_helpers.prompts import BUNDLE_FIELD, direct_prompt_version, expansion_rules, render_support
 from ...isabelle_references import REFERENCE_NOTE, REFERENCE_TITLE, proof_context
 from ...most_match_pipeline.context import has_dependency_context
 from .input_contract import input_metadata, require_text
-from .sketch_prompt import ISABELLE_OUTPUT_RULES, ISABELLE_PROOF_REQUIREMENTS
+from .sketch_prompt import CLOSING, ISABELLE_OUTPUT_RULES, ISABELLE_PROOF_REQUIREMENTS
 
-DIRECT_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_direct_p10"
-SYSTEM_PROMPT = (
-    "You are a proof engineer fluent in HOL Light and Isabelle/HOL. Translate the "
-    "selected completed HOL Light proof directly into an Isabelle proof, preserving "
-    "its mathematical strategy and necessary intermediate facts. Translate the "
-    "mathematical effect of source proof operations into target claims and "
-    "justifications. " + ISABELLE_OUTPUT_RULES + " Do not output an informal draft "
-    "or commentary about the translation."
+DIRECT_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_direct_p11"
+
+TRANSLATION_RULES = (
+    "TRANSLATION\n"
+    "- Match objects by mathematical meaning, not by name. Map explicit HOL Light parameters to the "
+    "Isabelle locale parameters, and bridge different representations with the supplied definitions and "
+    "assumptions.\n"
+    "- Turn introductions, conjunct selections, rewrites and helper applications into instantiated claims "
+    "and subgoals. Keep the argument's cases, induction hypotheses, witnesses, substitutions and side "
+    "conditions. For source automation, state the claim and its supporting facts without inventing a "
+    "derivation.\n"
+    "- The HOL Light references explain definitions and helper statements; they are not Isabelle facts. "
+    "When no Isabelle fact matches a source helper, prove locally the one instance that the proof needs, "
+    "in the target's vocabulary and without the helper's full generality."
 )
-
 
 DIRECT_PROOF_STATE_RULES = (
-    "TARGET PROOF STATE AND INDUCTION\n"
-    "- Follow the HOL Light argument in Isabelle's current proof state. Distinguish "
-    "meta-implication (\\<Longrightarrow>) from object implication (\\<longrightarrow>): "
-    "impI introduces only an object implication. A goal whose conclusion is an "
-    "existential needs a witness, not impI. Do not repeat introductions that "
-    "induction, case, or a previous proof method has already performed.\n"
-    "- For induction, keep dependent hypotheses generalized until applying the "
-    "induction rule. Supply them with using or appropriate arbitrary variables. "
-    "After each case command, use its actual induction hypotheses and premises "
-    "(such as case_name.IH and case_name.prems when generated). Do not assume "
-    "that ?case still contains the implication written before induction. Pass "
-    "the case premises to the base/step proof explicitly when needed.\n"
-    "- A bare proof applies a default introduction rule and can change the goal. "
-    "Use proof - to organize a case without applying such a rule; use "
-    "proof (rule ...) only for an intended rule application. Do not put a new "
-    "assume block around a premise already available from case.\n"
-    "- For an existential conclusion, give the source argument's witness explicitly "
-    "with rule exI[where x=...] or establish the witness's properties before the "
-    "final show. Obtain witnesses from an established existential or membership "
-    "fact; do not transfer HOL Light choice/tactic syntax literally. For finite-set "
-    "induction, track the base witness, the inserted element, the smaller set, "
-    "the induction witness, and each required finiteness/subset/coverage condition.\n"
-    "- Avoid speculative method chains such as intro followed by several rules "
-    "when the current outer connective is uncertain. Prefer a small, well-typed "
-    "local claim with its relevant case facts and a standalone sledgehammer gap. "
-    "Search cannot correct an ill-typed claim, missing case premise, or invalid "
-    "proof-block structure. Do not invent case fact names or add assumptions.\n"
-    "- Before returning the proof body, check the scope of each variable and fact, "
-    "the current goal at each show, the witness at each existential, and the "
-    "matching proof/qed blocks. Return only the Isabelle proof body."
+    "PROOF STATE AND INDUCTION\n"
+    "- Work from the current goal. impI introduces an object implication (\\<longrightarrow>), not a "
+    "meta-implication (\\<Longrightarrow>). Do not repeat introductions that induction, case or an earlier "
+    "method has performed. A bare proof applies a default introduction rule and can change the goal: use "
+    "proof - to keep it, and proof (rule ...) only for an intended rule. If the oracle binds variables with "
+    "\\<And>, fix them and show the restated conclusion instead of ?thesis.\n"
+    "- For induction, keep dependent hypotheses generalized with using or arbitrary until the rule is "
+    "applied. In each case pass on its actual hypotheses and premises, such as case_name.IH and "
+    "case_name.prems, and do not invent such names. ?case may no longer contain the implication written "
+    "before the induction, and a premise from case must not be assumed again.\n"
+    "- An existential needs a witness, not impI. Take the witness from the source argument, or obtain it "
+    "from a proved existential or membership fact. In finite-set induction, track the base witness, the "
+    "inserted element, the smaller set, the induction witness, and each finiteness, subset or coverage "
+    "condition. For an obtains declaration, construct the witness, prove its properties, and finish with "
+    "the elimination premise, usually that. Choosing a member needs a nonempty set, so treat the empty "
+    "case separately.\n"
+    "- When the outer connective is unclear, state a small, well-typed claim with its case facts and leave "
+    "a standalone sledgehammer gap instead of chaining intro with several rules. Search cannot repair an "
+    "ill-typed claim, a missing premise or a broken block."
 )
-
 
 DIRECT_HELPER_RULES = (
-    "HELPER APPLICATIONS AND REPRESENTATION MATCHING\n"
-    "- Read each available helper's actual Isabelle statement before applying it. "
-    "Match its quantified variables, types, premises and conclusion to the "
-    "current step. Use a direct rule application with explicitly instantiated "
-    "premises when it already proves the claim; do not hand a general "
-    "higher-order rule and large set expressions to blast to discover the "
-    "instantiation. For a helper mono with premises U \\<subseteq> V and P V, "
-    "and matching facts sub and pV, the schematic pattern is "
-    "by (rule mono[OF sub pV]). Use actual available names and matching types.\n"
-    "- Reuse one local abbreviation for each set, function or interpretation. "
-    "Keep comprehension binder order and conjunct order consistent with the "
-    "helper being used. Equivalent expressions are not necessarily syntactically "
-    "identical: changing bound-variable order or swapping conjuncts inside a "
-    "set argument may block an otherwise direct rule application.\n"
-    "- If two set representations differ, prove their equality or the required "
-    "inclusion separately, then rewrite the argument of the surrounding "
-    "predicate with that fact. For instance, establish A = B before transferring "
-    "R A to R B. Use a small membership/extensionality argument or targeted "
-    "simplification for this bridge. blast alone does not rewrite arbitrary "
-    "opaque predicates by extensional equality of their set arguments. "
-    "Avoid unfolding a substantial semantic predicate just to change its set "
-    "argument; first normalize or rewrite that argument.\n"
-    "- Before invoking a substantial library theorem, enumerate every premise "
-    "in its supplied target signature. Source and target versions can have "
-    "different side conditions. Establish them for the exact transformed object "
-    "at the scope where the theorem is applied. For example, a property known "
-    "for each finite subset is not automatically an available fact about the "
-    "whole set; prove any required closure under substitutions, images or "
-    "transformations separately. Do not leave a required well-formedness or "
-    "quantifier-free condition implicit.\n"
-    "- Use the imported helper's displayed signature to prove the concrete "
-    "next goal, supplying established premises explicitly. Avoid manufacturing "
-    "a more general implication and asking search to rediscover a substantial "
-    "compactness, completeness, induction or existence theorem. If an "
-    "imported helper needs additional premises, prove them before invoking it; "
-    "an opaque search gap is not a replacement for that dependency.\n"
-    "- Treat a source helper as a dependency, not a tactic to copy. Establish "
-    "only the needed mathematical instance if no supplied Isabelle helper "
-    "matches it. Keep this local claim narrowly scoped and supply its relevant "
-    "facts to a standalone sledgehammer gap. Do not guess imported theorem "
-    "names, and do not strengthen a local statement merely to imitate the "
-    "source helper's generality.\n"
-    "- For an obtains declaration, construct a witness and all required "
-    "properties, then discharge the resulting thesis with the provided "
-    "elimination premise (usually that). Choosing a member of a set needs "
-    "nonemptiness; handle an empty-set case when the available helper requires "
-    "a member. For subset or monotonicity steps, normalize both set arguments "
-    "before applying the helper, instead of repeatedly invoking broad automation."
+    "HELPER APPLICATIONS\n"
+    "- Read a helper's Isabelle statement and match its variables, types, premises and conclusion with the "
+    "step. When it proves the claim, apply it directly: for a helper mono with premises "
+    "U \\<subseteq> V and P V, and facts sub and pV, by (rule mono[OF sub pV]). Do not leave a "
+    "higher-order rule with large set expressions to blast.\n"
+    "- For a substantial theorem, enumerate every premise of the Isabelle version, which can differ from "
+    "the source, and prove each for the exact object at hand. A property of every finite subset is not one "
+    "of the whole set, and closure under substitutions, images or transformations needs its own proof. Do "
+    "not leave a well-formedness or quantifier-free condition implicit, and do not ask search to rediscover "
+    "a compactness, completeness, induction or existence theorem.\n"
+    "- Use one local abbreviation for each set, function or interpretation, and keep the helper's "
+    "comprehension binder order and conjunct order; an equivalent expression in another order can block "
+    "the rule.\n"
+    "- When two set representations differ, first prove their equality or the needed inclusion by a "
+    "membership argument, then rewrite the surrounding predicate: A = B before going from R A to R B. "
+    "blast does not rewrite opaque predicates this way. Do not unfold a large predicate only to change its "
+    "argument, and normalize both sets before a monotonicity rule.\n\n"
+    "Before answering, check the scope of each variable and fact, the goal at each show, the witness of "
+    "each existential, and the matching proof and qed."
 )
+
+SYSTEM_PROMPT = "\n\n".join([
+    "You are a proof engineer fluent in HOL Light and Isabelle/HOL. Translate the selected completed HOL "
+    "Light proof into one Isabelle2026/HOL Isar proof body for the exact oracle declaration in its theory "
+    "and locale context. Preserve the mathematical strategy and the necessary intermediate facts, and "
+    "translate the mathematical effect of each source step into an Isabelle claim with its justification.",
+    ISABELLE_OUTPUT_RULES,
+    ISABELLE_PROOF_REQUIREMENTS,
+    TRANSLATION_RULES,
+    DIRECT_PROOF_STATE_RULES,
+    DIRECT_HELPER_RULES,
+])
 
 
 def build_direct_sketch_prompt(record: dict, *, isabelle_context: str | None = None,
@@ -109,9 +85,11 @@ def build_direct_sketch_prompt(record: dict, *, isabelle_context: str | None = N
     if has_dependency_context(record):
         isabelle_context = record["isabelle_prompt_context"]
         partial_context = True
+    system = SYSTEM_PROMPT + expansion_rules(record)
     reference = proof_context(record)
     if reference is not None:
         isabelle_context = reference
+        system += "\n\n" + REFERENCE_NOTE
     title = REFERENCE_TITLE if reference is not None else "AVAILABLE ISABELLE CONTEXT BEFORE TARGET"
 
     def section(title, field):
@@ -127,29 +105,7 @@ def build_direct_sketch_prompt(record: dict, *, isabelle_context: str | None = N
         section("SELECTED HOL LIGHT STATEMENT", "hol_light_statement"),
         section("SELECTED COMPLETED HOL LIGHT PROOF TO TRANSLATE", "hol_light_proof"),
         section("RETRIEVED PROOF-MASKED HOL LIGHT REFERENCES" if partial_context else "COMPLETE PROOF-MASKED HOL LIGHT REFERENCE", "hol_light_reference_context"),
-        "TRANSLATION REQUIREMENTS\n"
-        "- Translate only the selected proof. Use the masked source reference for "
-        "relevant definitions and helper statements, not as additional proof bodies. "
-        "Its masked copy of the selected theorem is not a premise.\n"
-        "- Align source and target objects by their mathematical meaning, not just "
-        "their names. Map explicit HOL Light parameters to the corresponding "
-        "Isabelle locale parameters and account for any representation differences "
-        "using the supplied definitions and assumptions.\n"
-        "- Turn introductions, conjunct selection, rewrites, and helper applications "
-        "into the actual instantiated claims and subgoals. Preserve the source "
-        "argument's logical dependencies rather than transcribing tactic names. "
-        "For source automation, expose the claim and supporting facts without "
-        "inventing its internal derivation.\n"
-        "- Justify each helper application with the required premises. When a "
-        "source-only helper is needed, formulate its mathematical instance in the "
-        "target vocabulary and establish it locally; do not assume a theorem with "
-        "the same name exists in Isabelle.",
-        ISABELLE_PROOF_REQUIREMENTS,
-        DIRECT_PROOF_STATE_RULES,
-        DIRECT_HELPER_RULES,
     ])
-    if reference is not None:
-        user += "\n\n" + REFERENCE_NOTE
     if BUNDLE_FIELD in record:
         user += render_support(record[BUNDLE_FIELD]["helpers"])
-    return Prompt(SYSTEM_PROMPT, user, direct_prompt_version(record, DIRECT_PROMPT_VERSION))
+    return Prompt(system, user + "\n\n" + CLOSING, direct_prompt_version(record, DIRECT_PROMPT_VERSION))

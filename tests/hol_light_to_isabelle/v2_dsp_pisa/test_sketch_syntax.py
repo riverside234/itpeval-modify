@@ -9,38 +9,28 @@ from eval.pipeline.inference.client import GeneratedText
 from eval.pipeline.hol_light_to_isabelle.common import RESULTS_DIR, repo_path, read_jsonl, write_jsonl
 from eval.pipeline.hol_light_to_isabelle.extract_hol_light import extract_records
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp_pisa.generate_sketch import generate_sketches
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp_pisa.input_contract import normalize_sketch
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp_pisa.input_contract import normalize_proof
 
 MODULE = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp_pisa."
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/DSP_Sketch_Syntax.json").read_text(encoding="utf-8"))
 
 
 class SketchSyntaxTests(unittest.TestCase):
-    def test_actual_failed_outputs_are_rejected_without_rewriting_them(self):
-        for name in ("draft_invalid", "direct_invalid"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "by"):
-                normalize_sketch(FIXTURE[name])
-
-    def test_valid_isar_forms_are_not_mistaken_for_indented_tactic_blocks(self):
-        proofs = [FIXTURE["draft_corrected"], FIXTURE["direct_corrected"],
-                  "by simp", "by standard simp_all", "by (unfold f_def, rule assumption)",
-                  "by\n  (simp only: refl)", "by (use assms in auto)",
-                  'proof -\n have "True" by simp\n show ?thesis by simp\nqed',
-                  'by (fact "have") (* by have qed *)',
-                  r'by (fact \<open>by have qed\<close>)']
-        for proof in proofs:
+    def test_isabelle_judges_the_form_of_a_sketch(self):
+        # A form check here used to refuse valid proofs. Isabelle reports malformed ones.
+        for proof in [*(FIXTURE[name] for name in (
+                          "draft_invalid", "direct_invalid", "draft_corrected", "direct_corrected")),
+                      "by", "using assms by simp", "apply (rule fact)\ndone",
+                      "unfolding f_def\nproof (induct n)\n case 0 show ?case by simp\nqed simp_all",
+                      'proof - have "True" sledgehammer show ?thesis by simp qed',
+                      'by (fact "sorry") (* sorry *)']:
             with self.subTest(proof=proof):
-                self.assertEqual(proof, normalize_sketch(proof))
-
-    def test_empty_by_and_trailing_outer_commands_are_rejected(self):
-        proofs = ["by", "by (* comment *)", 'by\n (* comment *) have "True" by simp\nqed',
-                  "by simp\nqed", 'by simp\nhave "True" by simp',
-                  'proof -\n have "True" by\n show ?thesis by simp\nqed']
-        for proof in proofs:
+                self.assertEqual(proof, normalize_proof(proof, allow_hammer=True))
+        for proof in ["", "by sorry", "proof -\n oops", "by simp\nlemma fake: False"]:
             with self.subTest(proof=proof), self.assertRaises(ValueError):
-                normalize_sketch(proof)
+                normalize_proof(proof, allow_hammer=True)
 
-    def test_failed_generations_keep_visible_content_usage_and_failed_samples(self):
+    def test_generation_keeps_visible_content_usage_and_every_sample(self):
         base = repo_path(RESULTS_DIR)
         base.mkdir(parents=True, exist_ok=True)
         record = extract_records(topic="circle_average", target_key="circleAverage_center_independent")[0]
@@ -49,11 +39,13 @@ class SketchSyntaxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="sketch-syntax-", dir=base) as folder:
             source = Path(folder) / "records.jsonl"
             write_jsonl(source, [record])
-            for mode, fixture in [("draft", "draft_invalid"), ("hol-light-proof", "direct_invalid")]:
-                with self.subTest(mode=mode):
-                    output = Path(folder) / (mode + ".jsonl")
+            for number, (mode, answer, error) in enumerate([
+                    ("draft", FIXTURE["draft_invalid"], ""), ("hol-light-proof", FIXTURE["direct_invalid"], ""),
+                    ("draft", "by sorry", "forbidden command"), ("hol-light-proof", "by sorry", "forbidden command")]):
+                with self.subTest(mode=mode, error=error):
+                    output = Path(folder) / f"{number}.jsonl"
                     response = GeneratedText("<think>HIDDEN_REASONING</think>\n~~~isabelle\n" +
-                                             FIXTURE[fixture] + "\n~~~", metadata)
+                                             answer + "\n~~~", metadata)
                     with patch(MODULE + "generate_sketch.call_draft_model", return_value=response):
                         generate_sketches(input_path=source, output_path=output,
                                           sketch_source=mode, samples=2)
@@ -61,10 +53,10 @@ class SketchSyntaxTests(unittest.TestCase):
                     self.assertEqual(2, len(rows))
                     self.assertEqual([0, 1], [row["sample_idx"] for row in rows])
                     for row in rows:
-                        self.assertEqual("sketch_error", row["failure_category"])
-                        self.assertIn("by", row["sketch_error"])
-                        self.assertEqual("", row["isabelle_sketch"])
-                        self.assertIn(FIXTURE[fixture], row["sketch_response_content"])
+                        self.assertEqual("sketch_error" if error else None, row["failure_category"])
+                        self.assertIn(error, row["sketch_error"] or "")
+                        self.assertEqual("" if error else answer, row["isabelle_sketch"])
+                        self.assertIn(answer, row["sketch_response_content"])
                         self.assertEqual(metadata, row["sketch_response"])
                         self.assertIn("sketch_validator_version", row)
                     self.assertNotIn("HIDDEN_REASONING", output.read_text(encoding="utf-8"))

@@ -30,15 +30,16 @@ class RestoredBackendTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name)
 
-    def test_all_262_candidates_remain_in_the_scope_including_core_set(self):
+    def test_all_320_candidates_remain_in_the_scope_including_core_set(self):
         self.assertFalse(self.issues)
-        self.assertEqual(262, len(self.records))
-        self.assertEqual(29, self.scope["selected_topics"])
+        self.assertEqual(320, len(self.records))
+        self.assertEqual(40, self.scope["selected_topics"])
         self.assertEqual(163, sum(r["source"] == "babel-formal" for r in self.records))
         plan = lab.dependency_plan(self.records, DspConfig())
-        self.assertEqual(["Cayley_Hamilton", "Pratt_Certificate", "Triangle"], plan["required_afp_sessions"])
+        self.assertEqual(["Cayley_Hamilton", "Koenigsberg_Friendship", "Liouville_Numbers",
+                          "Perfect-Number-Thm", "Pratt_Certificate", "Triangle"], plan["required_afp_sessions"])
         self.assertEqual(24, len(plan["known_inherited_targets"]))
-        self.assertEqual(262, sum(len(topic["targets"]) for topic in plan["topics"].values()))
+        self.assertEqual(320, sum(len(topic["targets"]) for topic in plan["topics"].values()))
 
     def test_reported_bare_imports_resolve_without_modifying_dataset_records(self):
         before = copy.deepcopy(self.records)

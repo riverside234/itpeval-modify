@@ -14,14 +14,16 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker im
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import FACTS_VERSION, NativeSearch
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
-from eval.pipeline.hol_light_to_isabelle.context_helpers.context import prepare_selection
+from eval.pipeline.hol_light_to_isabelle.context_helpers.context import prepare_selection, select_source
 from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import ContextConfig, SelectionFailure
 from eval.pipeline.hol_light_to_isabelle.context_helpers.dependencies import walk
 from eval.pipeline.hol_light_to_isabelle.context_helpers.selection import Selection
 from eval.pipeline.hol_light_to_isabelle.context_helpers.source_index import SourceIndex, SourceView
+from eval.pipeline.hol_light_to_isabelle.context_helpers.target_facts import FACT_KINDS
+from eval.pipeline.hol_light_to_isabelle.context_helpers.vocabulary import isabelle_introduced, target_vocabulary
 from eval.pipeline.hol_light_to_isabelle.context_helpers.workflow import check_outputs, run_experiment
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.common import DATASET_ROOT
-from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import Snippet
+from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import Snippet, isabelle_snippets
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records
 from eval.pipeline.inference.config import InferenceConfig
 
@@ -49,7 +51,7 @@ let LATER_FACT = prove (|T|, A_TAC);;
         config = ContextConfig()
         index = SourceIndex(text, config)
         root = index.bindings["ROOT_FACT"][0]
-        view = SourceView(index, root, "proof.ml", "stmt.ml", sha256(text), "", ())
+        view = SourceView(index, root, "proof.ml", sha256(text))
         helpers, _, report, _ = walk(view, config)
         self.assertEqual([item.binding.name for item in helpers], ["FIRST_FACT", "OTHER_FACT", "BASE_FACT"])
         self.assertEqual([item["depth"] for item in report["nodes"]], [0, 1, 1, 2])
@@ -66,8 +68,37 @@ let LATER_FACT = prove (|T|, A_TAC);;
         self.assertFalse({"COMMENT_FACT", "STRING_FACT", "QUOTED_FACT"} & statuses.keys())
         _, _, bounded, _ = walk(view, replace(config, dependency_depth=1))
         self.assertTrue(any(e["name"] == "BASE_FACT" and e["status"] == "depth_limit" for e in bounded["edges"]))
-        _, _, bounded, _ = walk(view, replace(config, max_helpers=1))
+        helpers, _, bounded, named = walk(view, replace(config, max_helpers=1))
         self.assertTrue(any(e["status"] == "node_limit" for e in bounded["edges"]))
+        # The proof names this fact, so its statement stays visible beyond the helper limit.
+        self.assertEqual(["FIRST_FACT"], [item.binding.name for item in helpers])
+        reference, _ = select_source(view, helpers, named, bounded, budget=2000).render()
+        self.assertIn("let OTHER_FACT =", reference)
+
+    def test_source_references_show_definitions_and_programs_without_proofs(self):
+        text = r"""
+let path_RULES,path_INDUCT,path_CASES = new_inductive_definition
+  @(!x. path E x x) /\ (!x y z. path E x y /\ E y z ==> path E x z)@;;
+let tree_INDUCT,tree_RECURSION = define_type "tree = Leaf | Node tree tree";;
+let size_def = define @(size_of Leaf = 1) /\ (size_of (Node l r) = size_of l + size_of r)@;;
+let UNRELATED = new_definition @unrelated x = x@;;
+let SPLIT_PATH th = CONJUNCTS (REWRITE_RULE [path_CASES] th);;
+let LEFT_RULE,RIGHT_RULE = (CONJ_PAIR o prove) (@P /\ Q@, SECRET_TAC);;
+let NUM_CONV = let th = prove (@T@, SECRET_TAC) in REWR_CONV th;;
+let ROOT_FACT = prove (@!t. path E (size_of t) (size_of t)@,
+  MP_TAC (SPLIT_PATH LEFT_RULE) THEN CONV_TAC NUM_CONV);;
+""".replace("@", chr(96))
+        config = ContextConfig()
+        index = SourceIndex(text, config)
+        view = SourceView(index, index.bindings["ROOT_FACT"][0], "proof.ml", sha256(text))
+        helpers, _, graph, named = walk(view, config)
+        reference, info = select_source(view, helpers, named, graph, budget=2000).render()
+        self.assertEqual(["path_RULES", "tree_INDUCT", "size_def", "SPLIT_PATH", "LEFT_RULE", "ROOT_FACT"],
+                         [item["name"] for item in info["selected_snippets"]])
+        self.assertIn("let LEFT_RULE,RIGHT_RULE = @P /\\ Q@;;".replace("@", chr(96)), reference)
+        self.assertNotIn("SECRET_TAC", reference)
+        program = next(edge for edge in graph["edges"] if edge["name"] == "NUM_CONV")
+        self.assertEqual("program_omitted", program["reference_selection"])
 
     def test_oversized_package_keeps_pinned_scope_and_allows_other_branch(self):
         scope = Snippet("Example", "locale", 0, 50, "locale Example = fixes x")
@@ -86,10 +117,45 @@ let LATER_FACT = prove (|T|, A_TAC);;
         self.assertEqual(error.exception.category, "mandatory_context_overflow")
 
 
+class VocabularyTests(unittest.TestCase):
+    def test_isabelle_definitions_are_found_by_name_constructor_and_notation(self):
+        text = r'''theory Shapes imports Main begin
+definition cube :: "nat \<Rightarrow> nat" ("\<box>_" [80] 80) where "cube n = n * n * n"
+datatype shape = Circle nat | Square nat
+fun area where "area (Circle r) = cube r" | "area (Square a) = a * a"
+abbreviation (input) total where "total s t \<equiv> area s + area t"
+type_synonym 'a family = "'a \<Rightarrow> shape"
+definition double where "double n = 2 * n"
+'''
+        vocabulary = target_vocabulary(isabelle_snippets(text, active_only=True)[0])
+
+        def needed(text, **options):
+            return {next(iter(isabelle_introduced(item)[0])) for item in vocabulary.needed(text, **options)}
+
+        self.assertEqual({"cube"}, needed(r'lemma "\<box>2 = 8"'))
+        self.assertEqual({"shape"}, needed('lemma "s = Circle 1"'))
+        self.assertEqual({"area"}, needed('lemma "area s = 0"'))
+        self.assertEqual({"area", "cube", "shape"}, needed('lemma "area s = 0"', depth=2))
+        self.assertEqual({"total", "area"}, needed('lemma "total s t = 0"', depth=2))
+        self.assertEqual({"family"}, needed('lemma fixes f :: "nat family" shows "f = f"'))
+        self.assertFalse(needed('lemma "double 1 = 2"', before=text.index("definition double")))
+
+
 class ContextExperimentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.raw = extract_records(topic="Canonical_Models", target_key="compact_canon_qfree")[0]
+
+    def test_isabelle_references_hold_the_needed_definitions_and_few_facts(self):
+        config = ContextConfig()
+        selection = prepare_selection(self.raw, config)
+        _, report = selection.render()
+        selected = report["selection"]["isabelle"]["selected_snippets"]
+        needed = {item.name for item in selection.target.vocabulary.needed(self.raw["isabelle_statement"], depth=2)}
+        self.assertTrue(needed)
+        self.assertLessEqual(needed, {item["name"] for item in selected})
+        facts = [item for item in selected if item["kind"] in FACT_KINDS]
+        self.assertLessEqual(len(facts), config.max_fact_candidates)
 
     def test_known_imported_signatures_and_unchanged_verifier_input(self):
         first, report = prepare_selection(self.raw, ContextConfig()).render()

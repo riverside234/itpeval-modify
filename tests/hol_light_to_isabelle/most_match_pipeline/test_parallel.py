@@ -32,7 +32,7 @@ class ParallelTests(unittest.TestCase):
     def test_dependency_build_has_independent_thread_and_job_budget(self):
         with patch.object(parallel, 'available_cpus', return_value=128), patch.object(parallel, 'available_memory_bytes', return_value=450*1024**3):
             plan = parallel.plan_parallel(DspConfig(), workers=60)
-            self.assertEqual((60, 1, 4, 8), (plan.workers, plan.threads_per_worker, plan.dependency_jobs, plan.dependency_threads))
+            self.assertEqual((60, 1, 8, 8), (plan.workers, plan.threads_per_worker, plan.dependency_jobs, plan.dependency_threads))
             limited = parallel.plan_parallel(DspConfig(), workers=60, dependency_jobs=60, dependency_threads=16)
             self.assertEqual((8, 16), (limited.dependency_jobs, limited.dependency_threads))
             for option in ('dependency_jobs', 'dependency_threads'):
@@ -97,22 +97,21 @@ class ParallelTests(unittest.TestCase):
         self.assertTrue(stopped.is_set())
         self.assertIsNone(CANCEL_EVENT.get())
 
-    def test_dependency_build_occurs_once_with_bounded_jobs(self):
+    def test_library_build_has_bounded_jobs_and_keeps_current_heaps(self):
         base = repo_path('eval/results/hol_light_to_isabelle_v2')
         base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=base) as temp:
-            config = DspConfig(session_dependencies=('HOL-Library',), threads=1)
             plan = parallel.ParallelPlan(60, 4, 1, 8, 4, 16, dependency_jobs=4, dependency_threads=2)
             process = Mock()
             process.run.return_value = 0
             with patch.object(parallel, 'OwnedProcess', return_value=process) as factory, patch.object(DspConfig, 'environment', return_value={}):
-                result = parallel.prepare_dependencies(config, [control_record('by simp')], plan, directory=Path(temp))
+                result = parallel.build_sessions(DspConfig(threads=1), {'HOL'}, plan, directory=Path(temp))
             command = factory.call_args.args[0]
             self.assertEqual('4', command[command.index('-j')+1])
             self.assertIn('threads=2', command)
             self.assertIn('parallel_proofs=1', command)
             self.assertNotIn('-c', command)  # Keep Isabelle heap freshness/cache checks.
-            self.assertEqual(1, command.count('HOL-Library'))
+            self.assertEqual(1, command.count('HOL'))
             self.assertTrue(result['ok'])
             process.run.assert_called_once()
 
@@ -154,7 +153,7 @@ class ParallelTests(unittest.TestCase):
             root = Path(temp)
             parent = root/'parent'
             parent.mkdir()
-            with patch.object(lab.DspConfig, 'load', return_value=DspConfig()), patch.object(lab.DspConfig, 'metadata', return_value={'backend_fingerprint':'test'}), patch.object(lab.NativeSearch, 'infrastructure', return_value=(parent,'Parent')), patch.object(lab,'prepare_dependencies',return_value={'ok':True}), patch.object(lab,'run_fixture',return_value={'ok':True}), patch.object(lab.Checker,'check_context',side_effect=check), patch.object(lab, 'plan_parallel', return_value=parallel.ParallelPlan(3,3,1,8,4,64)):
+            with patch.object(lab.DspConfig, 'load', return_value=DspConfig()), patch.object(lab.DspConfig, 'metadata', return_value={'backend_fingerprint':'test'}), patch.object(lab, 'prepare_adapter', return_value=(parent,'Parent')), patch.object(lab,'run_fixture',return_value={'ok':True}), patch.object(lab.Checker,'check_context',side_effect=check), patch.object(lab, 'plan_parallel', return_value=parallel.ParallelPlan(3,3,1,8,4,64)):
                 report = lab.run_lab_preflight(config_path='unused', records=rows,
                     scope={'selection':'test','selected_contexts':5}, output_root=str(root/'reports'),
                     controls_override=[], workers=3)

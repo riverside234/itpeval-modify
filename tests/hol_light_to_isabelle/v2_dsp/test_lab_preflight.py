@@ -139,7 +139,7 @@ class LabReportTests(unittest.TestCase):
         self.load = self.mock(lab.DspConfig, "load", return_value=self.config)
         self.metadata = self.mock(lab.DspConfig, "metadata", return_value=self.backend)
         self.dependencies = self.mock(lab, "dependency_plan", return_value={"required_afp_sessions": []})
-        self.infrastructure = self.mock(lab.NativeSearch, "infrastructure", return_value=(self.parent, "Prepared"))
+        self.infrastructure = self.mock(lab, "prepare_adapter", return_value=(self.parent, "Prepared"))
         self.fixture = self.mock(lab, "run_fixture", return_value={"ok": True})
         self.proof = self.mock(lab, "run_proof_case", return_value={"ok": True})
         self.context = self.mock(lab.Checker, "check_context", return_value={"baseline_ok": True})

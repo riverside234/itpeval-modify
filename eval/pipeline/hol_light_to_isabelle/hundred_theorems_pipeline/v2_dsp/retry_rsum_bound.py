@@ -14,7 +14,7 @@ from ...babel_formal_pipeline.theory_context import validate_context
 from ...babel_formal_pipeline.sanitize_isabelle import sanitize_target
 from ...babel_formal_pipeline.v2_dsp.acceptance import ProofCase, timeout_hammer_case
 from ...babel_formal_pipeline.v2_dsp.export_dsp import export_record
-from ...babel_formal_pipeline.v2_dsp.input_contract import normalize_sketch
+from ...babel_formal_pipeline.v2_dsp.input_contract import normalize_proof
 from ...babel_formal_pipeline.v2_dsp.lab_preflight import run_lab_preflight
 from ...babel_formal_pipeline.v2_dsp.native_search import read_result, resolve_imports
 from ...babel_formal_pipeline.v2_dsp.runtime import DspConfig
@@ -53,7 +53,7 @@ def recorded_case(record: dict, config: DspConfig, name: str, directory: str) ->
     # This envelope supplies current source/context validation only. It is a
     # prover regression, not a new direct-mode generation or a Draft experiment.
     row = export_record(record, expected_source="hundred-theorems", sketch_source="hol-light-proof")
-    row.update(isabelle_sketch=normalize_sketch(request["sketch"]), sample_idx=0,
+    row.update(isabelle_sketch=normalize_proof(request["sketch"], allow_hammer=True), sample_idx=0,
                regression_provenance={"commit": COMMIT, "search_directory": directory,
                    "input_sha256": digest, "previous_failure": previous["failure_category"],
                    "generation": "unchanged recorded sketch; no model generation"})
@@ -132,7 +132,7 @@ def main(argv=None):
         return
     result = run_lab_preflight(config_path=args.config, records=records, scope=scope,
         output_root=args.output_root, workers=1, threads_per_worker=1, memory_per_worker_gb=12,
-        dependency_jobs=1, dependency_threads=args.dependency_threads, warm_dependencies=True,
+        dependency_jobs=1, dependency_threads=args.dependency_threads,
         controls_override=controls, extra_proof_cases=cases,
         include_fixture=False, include_dataset_cases=False, include_contexts=False)
     print(json.dumps({name: result[name] for name in ("ok", "counts", "report_directory")}, indent=2))

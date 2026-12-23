@@ -17,9 +17,11 @@ from unittest.mock import Mock, patch
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import key, read_jsonl, repo_path, write_jsonl
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.extract_hol_light import extract_records
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.generate_sketch import _generate_async
-from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import failure_detail
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure
+from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import diagnostic_excerpt, failure_detail
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import completion_config
 from eval.pipeline.hol_light_to_isabelle.context_helpers import datasets
+from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_light import extract_records as extract_hundred
 from eval.sampled_evaluation import run as runner
 from inference.fixtures import fake_vllm
 from eval.sampled_evaluation.failure_report import write_failure_report
@@ -41,7 +43,7 @@ class SampledEvaluationTests(unittest.TestCase):
         self.work = Path(work.name)
 
     def test_unique_sample_is_seeded_and_reuses_its_saved_records(self):
-        orderings = (self.population, list(reversed(self.population)))
+        orderings = (self.population, list(reversed(self.population)), self.population)
         extract = Mock(side_effect=orderings)
         with patch.dict(runner.EXTRACT, {"babel-formal": extract}):
             first, sample = runner.load_sample(self.work / "first", dataset="babel-formal", count=5, seed=27)
@@ -51,7 +53,80 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertEqual(first, resumed)
         self.assertEqual(5, len({key(row) for row in first}))
         self.assertEqual(len(self.population), sample["population"])
-        self.assertEqual(2, extract.call_count)
+        self.assertNotIn("excluded", sample)
+        self.assertEqual(3, extract.call_count)
+
+    def test_saved_sample_keeps_its_targets_and_follows_the_current_extraction(self):
+        run = self.work / "n5-seed-27"
+        extract = Mock(return_value=self.population)
+        with patch.dict(runner.EXTRACT, {"babel-formal": extract}):
+            first, sample = runner.load_sample(run, dataset="babel-formal", count=5, seed=27)
+            manifest = (run / "sample.json").read_bytes()
+            runner.load_sample(run, dataset="babel-formal", count=5, seed=27)
+            self.assertEqual(manifest, (run / "sample.json").read_bytes())
+            extract.return_value = [{**row, "hol_light_reference_context": "(* repaired *)"} for row in self.population]
+            second, updated = runner.load_sample(run, dataset="babel-formal", count=5, seed=27)
+            self.assertEqual(list(map(key, first)), list(map(key, second)))
+            self.assertEqual({"(* repaired *)"}, {row["hol_light_reference_context"] for row in second})
+            self.assertEqual(second, read_jsonl(run / "records.jsonl"))
+            self.assertEqual(updated, json.loads((run / "sample.json").read_text(encoding="utf-8")))
+            self.assertEqual({**sample, "records_sha256": None}, {**updated, "records_sha256": None})
+            extract.return_value = [row for row in self.population if key(row) != key(first[0])]
+            with self.assertRaisesRegex(ValueError, "1 targets that are no longer extracted .*another --seed"):
+                runner.load_sample(run, dataset="babel-formal", count=5, seed=27)
+            # A cohort from another population cannot be a prefix, and must not stop a new sample.
+            larger, info = runner.load_sample(self.work / "n6-seed-27", dataset="babel-formal", count=6, seed=27)
+            self.assertEqual(6, len(larger))
+            self.assertIsNone(info["parent_sample"])
+
+    def test_targets_from_main_are_left_out_and_the_limit_is_explained(self):
+        topics = "052_the_number_of_subsets_of_a_set", "030_the_ballot_problem"
+        population = [row for topic in topics for row in extract_hundred(topic=topic)]
+        options = {"dataset": "hundred-theorems", "seed": 1}
+        with patch.dict(runner.EXTRACT, {"hundred-theorems": lambda: population}):
+            records, sample = runner.load_sample(self.work / "n4", count=4, **options)
+            self.assertEqual({topics[1]}, {row["topic"] for row in records})
+            self.assertEqual(4, sample["population"])
+            self.assertEqual({"Set": 24}, sample["excluded"])
+            with self.assertRaisesRegex(ValueError, r"requested 5 .* has 4\. .*24 pairs .*Isabelle's Main \(Set\)"):
+                runner.load_sample(self.work / "n5", count=5, **options)
+            # An older cohort that already contains such targets stays valid.
+            legacy = self.work / "n2"
+            write_jsonl(legacy / "records.jsonl", population[:2])
+            (legacy / "sample.json").write_text(json.dumps({
+                "version": 1, "count": 2, "population": len(population),
+                "records_sha256": runner.fingerprint(population[:2]), **options}), encoding="utf-8")
+            self.assertEqual(population[:2], runner.load_sample(legacy, count=2, **options)[0])
+
+    def test_setup_failure_stops_before_any_request_and_keeps_an_earlier_report(self):
+        log = "itpeval/.runs/isabelle2026-native/infrastructure/fixture/build.log"
+        failure = NativeFailure(
+            "capability_error", "native infrastructure failed to compile (exit status 1); /lab/build.log\n"
+            'DSP_Native FAILED (see also "isabelle build_log -H Error DSP_Native")\n'
+            '*** ML error (line 507 of "/lab/private/dsp_native.ML"):\n'
+            "*** Handler catches all exceptions.\n*** At command \"ML_file\" (line 11 of \"/lab/private/DSP_Native.thy\")",
+            details={"build_log_path": str(repo_path(log))})
+        report_dir = self.work / "eval-res"
+        dataset = replace(runner.DATASETS["babel-formal"], results_dir=str(self.work))
+        with patch.dict(runner.DATASETS, {"babel-formal": dataset}), patch.dict(
+                runner.EXTRACT, {"babel-formal": lambda: self.population}), patch.object(
+                runner, "REPORTS", report_dir), patch(
+                WORKFLOW + ".prepare_batch", side_effect=failure), patch(
+                NATIVE + ".generate_sketch.async_draft_model", side_effect=AssertionError("unexpected request")), patch(
+                "sys.argv", ["run", "--dataset", "babel-formal", "--count", "2", "--seed", "3", "--workers", "1"]):
+            self.assertEqual(1, runner.main())
+            report, = report_dir.glob("*.md")
+            for path in (report, report_dir / "failure" / report.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("**Run stopped.** SetupFailure", text)
+                self.assertIn('ML error (line 507 of "dsp_native.ML"). Handler catches all exceptions', text)
+                self.assertIn(log, text)
+                self.assertNotIn("/lab/private", text)
+            report.write_text("completed earlier", encoding="utf-8")
+            self.assertEqual(1, runner.main())
+            self.assertEqual("completed earlier", report.read_text(encoding="utf-8"))
+            self.assertTrue(report.with_name(report.stem + "-stopped.md").is_file())
+        self.assertFalse(list(self.work.rglob("sketches.jsonl")))
 
     def test_legacy_sample_extends_without_new_work_on_finished_targets(self):
         population = extract_records()[:60]
@@ -147,7 +222,7 @@ class SampledEvaluationTests(unittest.TestCase):
             self.assertEqual(2, calls["sketch"])
             self.assertFalse(calls["search"])
             report = next((self.work / "eval-res" / "failure").glob("*n2-*.md"))
-            self.assertIn("Sketch validation", report.read_text(encoding="utf-8"))
+            self.assertIn("Sketch refused by the safety guard", report.read_text(encoding="utf-8"))
 
     def test_default_completion_uses_local_qwen4_and_never_rewrites_baseline(self):
         activity = Counter()
@@ -253,7 +328,8 @@ class SampledEvaluationTests(unittest.TestCase):
                         error.status_code = 400
                         raise error
                     return {"status": "completed", "output_text": "<think>PRIVATE_THINKING</think>by simp",
-                            "usage": {"input_tokens": 10, "output_tokens": 2}}
+                            "usage": {"input_tokens": 10, "output_tokens": 2,
+                                      "input_tokens_details": {"cached_tokens": 4}}}
                 finally:
                     activity["active"] -= 1
 
@@ -286,6 +362,7 @@ class SampledEvaluationTests(unittest.TestCase):
             summary = report.read_text(encoding="utf-8")
             self.assertIn("Verified **3/4 (75.0%)**", summary)
             self.assertIn("| prompt_context_overflow | 1 |", summary)
+            self.assertIn("| Sketch | 4 | 30 | 12 | 6 | 3/4 |", summary)
             self.assertIn(f"[Failure summary](failure/{report.name})", summary)
             failure_report = report_dir / "failure" / report.name
             text = failure_report.read_text(encoding="utf-8")
@@ -455,6 +532,9 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertIn("angles/first", inspection)
         self.assertIn("angles/second", inspection)
         self.assertNotIn("/lab/private", inspection)
+        self.assertEqual('Failed to load "X.thy". Undefined constant c', diagnostic_excerpt(
+            '*** Failed to load "C:\\\\lab\\\\X.thy":\n*** Undefined constant c\n*** At command "definition"'))
+        self.assertEqual("Undefined fact h", diagnostic_excerpt("NativeFailure: Undefined fact h:"))
 
         obligation = {"mode": "hammer", "line": "0", "preceding_line": "31", "error": "timeout in ML"}
         timeout = {"failure_category": "timeout", "failed_phase": "hammer", "verified": False,

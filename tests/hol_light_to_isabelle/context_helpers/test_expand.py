@@ -22,7 +22,8 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import Contex
 from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import dataset_for
 from eval.pipeline.hol_light_to_isabelle.context_helpers.dependencies import walk
 from eval.pipeline.hol_light_to_isabelle.context_helpers.expansion import select_source_helpers
-from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import BUNDLE_DIGEST, BUNDLE_FIELD, render_support
+from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import (BUNDLE_DIGEST, BUNDLE_FIELD, EXPANSION_RULES,
+                                                                        SUPPORT_TITLE, render_support)
 from eval.pipeline.hol_light_to_isabelle.context_helpers.source_index import SourceIndex, SourceView
 from eval.pipeline.hol_light_to_isabelle.context_helpers.workflow import export_selected, prepare_records, run_experiment
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_light import extract_records as extract_hundred
@@ -47,8 +48,7 @@ let LATER_FACT = prove (|T|, LATER_TAC);;
 """.replace("|", chr(96))
         self.config = ContextConfig(max_helper_proof_chars=80)
         index = SourceIndex(text, self.config)
-        source = SourceView(index, index.bindings["ROOT_FACT"][0], "example.ml", "example-stmts.ml",
-                            sha256(text), "", ())
+        source = SourceView(index, index.bindings["ROOT_FACT"][0], "example.ml", sha256(text))
         self.helpers, _, self.graph, _ = walk(source, self.config)
 
     def select(self, config=None, facts=(), *, base_chars=500):
@@ -110,6 +110,7 @@ class ExpansionWorkflowTests(unittest.TestCase):
         cls.most, = extract_most(topic="Conformal_Mappings", target_key="Bloch")
 
     def test_real_inputs_share_context_and_keep_fingerprinted_helper_text_separate(self):
+        rules = set()
         for raw in (self.babel, self.hundred, self.most):
             with self.subTest(dataset=raw["source"]):
                 selection = prepare_selection(raw, ContextConfig())
@@ -120,16 +121,21 @@ class ExpansionWorkflowTests(unittest.TestCase):
                 self.assertTrue(row[BUNDLE_FIELD]["helpers"])
                 for field in (*CONTEXT_FIELDS, "hol_light_proof"):
                     self.assertEqual(raw[field], row[field])
-                for field in ("hol_light_reference_context", "isabelle_prompt_context"):
-                    self.assertEqual(base[field], row[field])
+                self.assertEqual(base["isabelle_prompt_context"], row["isabelle_prompt_context"])
                 builder = dataset_for(raw).prompt
                 old, new = builder(base), builder(row)
-                self.assertEqual(old.system_prompt, new.system_prompt)
+                rules.add(new.system_prompt)
+                self.assertEqual(old.system_prompt + "\n\n" + EXPANSION_RULES, new.system_prompt)
                 self.assertNotEqual(old.version, new.version)
-                self.assertEqual(support["support_chars"], len(new.user_prompt) - len(old.user_prompt))
-                for helper in row[BUNDLE_FIELD]["helpers"]:
+                helpers = row[BUNDLE_FIELD]["helpers"]
+                self.assertIn(render_support(helpers), new.user_prompt)
+                self.assertEqual(support["support_chars"], len(render_support(helpers)))
+                for helper in helpers:
                     self.assertIn(helper["proof"], new.user_prompt)
-                    self.assertNotIn(helper["proof"], row["hol_light_reference_context"])
+                    # The statement appears with the proof, so the references leave it out.
+                    declaration = f"let {helper['name']} ="
+                    self.assertIn(declaration, base["hol_light_reference_context"])
+                    self.assertEqual(1, new.user_prompt.count(declaration))
                 self.assertEqual(support["bundle_sha256"], input_metadata(row, "hol-light-proof")[BUNDLE_DIGEST])
                 corrupted = deepcopy(row)
                 corrupted[BUNDLE_FIELD]["helpers"][0]["proof"] += " THEN ALL_TAC"
@@ -138,6 +144,7 @@ class ExpansionWorkflowTests(unittest.TestCase):
                 del corrupted[BUNDLE_FIELD]
                 with self.assertRaisesRegex(ValueError, "missing.*source helper bundle"):
                     builder(corrupted)
+        self.assertEqual(1, len(rules), "providers can cache the rules only if every target sends the same text")
 
     def test_prompt_guard_retains_a_target_when_even_masked_context_overflows(self):
         settings = ContextConfig(max_prompt_chars=256)
@@ -199,8 +206,7 @@ class ExpansionWorkflowTests(unittest.TestCase):
                 self.assertEqual(0, pairs["incompatible_pairs"])
                 self.assertGreater(pairs["outcomes"][0]["expand"]["source_helper_count"], 0)
             self.assertEqual(6, model.call_count)
-            self.assertEqual(3, sum("COMPLETED HOL LIGHT HELPER PROOFS" in call.kwargs["user_prompt"]
-                                    for call in model.call_args_list))
+            self.assertEqual(3, sum(SUPPORT_TITLE in call.kwargs["user_prompt"] for call in model.call_args_list))
         self.assertEqual(6, calls["search"])
         self.assertEqual(9, calls["inspect_facts"])
 

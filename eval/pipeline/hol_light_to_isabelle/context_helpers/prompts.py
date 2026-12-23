@@ -1,6 +1,5 @@
 """Contract and direct Sketch prompt for complete HOL Light helper proofs."""
 
-import json
 import re
 
 from ..babel_formal_pipeline.common import fingerprint
@@ -8,28 +7,29 @@ from ..babel_formal_pipeline.common import fingerprint
 BUNDLE_FIELD = "source_helper_bundle"
 BUNDLE_DIGEST = "source_helper_bundle_sha256"
 BUNDLE_VERSION = "hol_light_source_helper_bundle_v1"
-EXPAND_PROMPT_VERSION = "expand_p1"
+EXPAND_PROMPT_VERSION = "expand_p2"
 
+SUPPORT_TITLE = "COMPLETED HOL LIGHT HELPER PROOFS"
 EXPANSION_RULES = (
-    "COMPLETED HOL LIGHT HELPER PROOFS\n"
-    "These packages provide source evidence for the selected proof. Some dependencies "
-    "appear only as references because their proofs were unavailable or outside the "
-    "selection budget. Isabelle candidate names refer to the supplied reference "
-    "signatures. Check the actual types, premises, and conclusion before applying one.\n"
-    "For each needed instance that still requires a proof, use the relevant source "
-    "steps to establish a local have in the main Isabelle proof. Prove children "
-    "before their dependents in the scope where their variables and premises are "
-    "available. Discharge each required premise from the oracle assumptions, "
-    "background, or proved local facts. Close each local proof with an Isabelle "
-    "method. For an unresolved step, use a standalone sledgehammer gap with the "
-    "relevant local facts. Use existing target definitions. "
-    "Keep the oracle declaration and proof prefix fixed, and return one main proof body."
+    "HELPER PROOFS\n"
+    "- " + SUPPORT_TITLE + " show how the source proves facts that the selected proof uses. For each "
+    "instance that still needs a proof, turn the relevant steps into a local have: children before their "
+    "dependents, where their variables and premises are in scope. Discharge every premise from the "
+    "oracle's assumptions, the context or proved facts, and use the existing target definitions. Close the "
+    "local proof with a method, or with a standalone sledgehammer gap and the relevant facts.\n"
+    "- A possible Isabelle counterpart is one of the supplied facts. Check its types, premises and "
+    "conclusion before applying it."
 )
 
 
 def is_expansion(record):
     arm = record.get("metadata", {}).get("context_experiment", {}).get("arm", "")
     return arm.split("-", 1)[0] == "expand"
+
+
+def expansion_rules(record):
+    """Every target of an expand arm gets these rules, so its system prompt stays the same."""
+    return "\n\n" + EXPANSION_RULES if is_expansion(record) else ""
 
 
 def direct_prompt_version(record, base_version):
@@ -68,16 +68,17 @@ def _quoted(text):
     return f"{fence}\n{text}\n{fence}"
 
 
-def render_helper(helper):
-    return (
-        f"HOL Light helper {helper['name']} [{helper['id'][:12]}]\n"
-        + json.dumps(helper["references"], ensure_ascii=False, separators=(", ", ": "))
-        + "\nStatement\n" + _quoted(helper["statement"])
-        + "\nCompleted proof\n" + _quoted(helper["proof"])
-    )
+def render_helper(helper, *, with_proof=True):
+    """Write a helper as HOL Light source and name the Isabelle facts that may correspond to it."""
+    name, term = helper["name"], chr(96) + helper["statement"] + chr(96)
+    names = [fact["name"] for fact in helper["references"].get("isabelle_candidates", ())]
+    note = f"(* Possible Isabelle counterpart: {', '.join(names)} *)\n" if names else ""
+    if with_proof:
+        return f"{note}let {name} = prove\n ({term},\n  {helper['proof']});;"
+    return f"{note}let {name} = {term};;"
 
 
 def render_support(helpers):
     if not helpers:
         return ""
-    return "\n\n" + EXPANSION_RULES + "\n\n" + "\n\n".join(map(render_helper, helpers))
+    return f"\n\n{SUPPORT_TITLE}\n" + _quoted("\n\n".join(map(render_helper, helpers)))

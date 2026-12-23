@@ -141,7 +141,7 @@ def main(argv=None):
         raise SystemExit(1 if issues else 0)
     result = run_lab_preflight(config_path=args.config, records=selected, scope=scope,
         selection_issues=issues, output_root=args.output_root, controls_override=controls,
-        extra_proof_cases=proofs, warm_dependencies=True, resume_from=args.resume_from,
+        extra_proof_cases=proofs, resume_from=args.resume_from,
         include_fixture=include_fixture, include_dataset_cases=not bool(failure_selection), **parallel_options(args))
     raise SystemExit(130 if result["status"] == "interrupted" else 0 if result["ok"] else 1)
 

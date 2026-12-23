@@ -163,7 +163,7 @@ class UnavailableContextTests(unittest.TestCase):
         with patch.object(lab.DspConfig, "load", return_value=lab.DspConfig()), patch.object(
                 lab.DspConfig, "metadata", return_value={"backend_fingerprint": "fixture"}), patch.object(
                 lab, "dependency_plan", return_value={"known_inherited_targets": [key(records[1])]}), patch.object(
-                lab.NativeSearch, "infrastructure", return_value=(parent, "Prepared")), patch.object(
+                lab, "prepare_adapter", return_value=(parent, "Prepared")), patch.object(
                 lab, "run_fixture", return_value={"ok": True}), patch.object(lab, "proof_cases", return_value=[]), patch.object(
                 lab, "dataset_cases", return_value=[]), patch.object(
                 lab.Checker, "check_context", return_value={"baseline_ok": True}) as native, contextlib.redirect_stdout(io.StringIO()):
@@ -175,7 +175,7 @@ class UnavailableContextTests(unittest.TestCase):
         self.assertEqual(list(key(records[1])), result["checks"][-1]["target"])
         self.assertTrue(result["ok"])
 
-    def test_catalog_identifies_24_set_targets_and_31_distinct_afp_targets(self):
+    def test_catalog_identifies_24_set_targets_and_42_distinct_afp_targets(self):
         records, _, issues = lab.discover_records(all_targets=True)
         self.assertFalse(issues)
         plan = lab.dependency_plan(records, lab.DspConfig())
@@ -183,9 +183,9 @@ class UnavailableContextTests(unittest.TestCase):
         afp = {key(row) for row in records
                if plan["topics"][row["source"] + "/" + row["topic"]]["required_afp_sessions"]}
         self.assertEqual(24, len(inherited))
-        self.assertEqual(31, len(afp))
+        self.assertEqual(42, len(afp))
         self.assertFalse(inherited & afp)
-        self.assertEqual(262, len(records))
+        self.assertEqual(320, len(records))
 
 
 if __name__ == "__main__":

@@ -61,9 +61,10 @@ class AlignedDatasetTests(unittest.TestCase):
                 proof_row, = extract(topic=raw["topic"], target_key=raw["target_key"], isabelle_reference_proofs=True)
                 row, _ = prepare_selection(proof_row, ContextConfig()).render()
                 self.assertLessEqual(len(proof_context(row)), 8000)
-                self.assertGreater(row["metadata"][REFERENCE_FIELD]["proof_count"], 0)
-                self.assertTrue(all(example["source"].startswith("eval/data/proofs.json:")
-                                    for example in row["metadata"][REFERENCE_FIELD]["proofs"]))
+                sources = [example["source"] for example in row["metadata"][REFERENCE_FIELD]["proofs"]]
+                self.assertTrue(any(source.startswith("eval/data/proofs.json:") for source in sources))
+                # A fact from an imported library theory brings its proof from the shared snapshot.
+                self.assertTrue(all(source.startswith(("eval/data/proofs.json:", "hol_dataset/")) for source in sources))
 
     def test_native_arm_routes_the_dataset_and_compares_the_same_oracle(self):
         native_actions = []

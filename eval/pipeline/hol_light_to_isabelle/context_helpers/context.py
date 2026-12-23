@@ -6,14 +6,14 @@ from ..babel_formal_pipeline.common import fingerprint, key, sha256
 from ..isabelle_references import proof_context, store_context
 from ..most_match_pipeline.common import DATASET_ROOT, SOURCE as MOST_MATCH_SOURCE
 from ..most_match_pipeline.context import (
-    DEPENDENCY_CONTEXT_VERSION, identifiers, isabelle_snippets, selected_reference_proofs,
+    DEPENDENCY_CONTEXT_VERSION, Snippet, isabelle_snippets, selected_reference_proofs,
     source_snippets, validate_prompt_context,
 )
 from .contracts import ALIGNED_CAP_SETTINGS, ContextConfig, EXPANSION_SETTINGS, LOAD_SETTINGS, VERSION, context_arm
 from .datasets import dataset_for
-from .dependencies import imported_definitions, source_packages, walk
+from .dependencies import References, walk
 from .expansion import select_source_helpers
-from .prompts import BUNDLE_DIGEST, BUNDLE_FIELD
+from .prompts import BUNDLE_DIGEST, BUNDLE_FIELD, EXPANSION_RULES
 from .selection import Selection
 from .source_index import load_source
 from . import target_facts
@@ -58,12 +58,25 @@ def arm_record(record, arm, *, support_sha256=None, prompt_context=None, pair_sh
 
 
 def selection_change(before, after):
-    def locations(info):
-        return {(item["name"], item.get("origin", ""), tuple(item["span"])) for item in info["selected_snippets"]}
+    def names(info):
+        return {(item["name"], item.get("origin", "")) for item in info["selected_snippets"]}
 
-    earlier, later = locations(before), locations(after)
+    earlier, later = names(before), names(after)
     return {"before_chars": before["selected_chars"], "after_chars": after["selected_chars"],
             "gained": sorted(later - earlier), "dropped": sorted(earlier - later)}
+
+
+@dataclass
+class SourceSelection:
+    """The HOL Light declarations that support the selected proof."""
+    statements: dict[str, Snippet]  # by helper id
+    candidates: list
+    selection: Selection
+
+    def render(self, helpers=()):
+        """Leave out the statements of helpers that the prompt shows with their proofs."""
+        shown = [self.statements[item["id"]] for item in helpers if item["id"] in self.statements]
+        return self.selection.finish(self.candidates, shown=shown)
 
 
 @dataclass
@@ -74,21 +87,21 @@ class ContextSelection:
     isabelle_budget: int
     graph: dict
     helpers: list
-    hol_reference: str
-    hol_info: dict
-    ranked: list
-    scopes: list
-    shortlist: dict
-    imports: dict
-    proof_sources: dict | None
+    source: SourceSelection
+    target: target_facts.TargetCandidates
+
+    @property
+    def shortlist(self):
+        """The Isabelle facts to resolve in the native context."""
+        return self.target.facts
 
     def render(self, *, mode="context", inspection=None, backend_sha256=None):
         baseline = self.baseline
         target_reference, target_info, evidence = target_facts.select_target(
-            self.ranked, self.scopes, self.shortlist, self.imports,
-            budget=self.isabelle_budget, inspection=inspection, proof_sources=self.proof_sources)
+            self.target, budget=self.isabelle_budget, inspection=inspection)
+        hol_reference, hol_info = self.source.render()
         policy = {"version": DEPENDENCY_CONTEXT_VERSION, "unit": "characters",
-                  "hol_light": self.hol_info, "isabelle": target_info,
+                  "hol_light": hol_info, "isabelle": target_info,
                   "policy": "bounded_dependency_references",
                   "verification_context": "full_original_masked_prefix"}
         context = context_arm(native=inspection is not None, cross_file=self.config.cross_file)
@@ -107,19 +120,25 @@ class ContextSelection:
         if inspection is not None:
             report["fact_inspection_version"] = inspection["version"]
         row = arm_record(self.record, context, support_sha256=fingerprint(report), prompt_context=policy)
-        row["hol_light_reference_context"] = self.hol_reference
+        row["hol_light_reference_context"] = hol_reference
         row["isabelle_prompt_context"] = target_reference
-        if self.proof_sources is not None:
-            local = self.proof_sources[""]
+        if self.target.proof_sources is not None:
+            local = self.target.proof_sources[""]
             store_context(row, target_reference, selected_reference_proofs(target_info),
                           status=local.status if local is not None else "missing_proof_snapshot")
-        row["metadata"]["hol_light_stmt_sha256"] = sha256(self.hol_reference)
+        row["metadata"]["hol_light_stmt_sha256"] = sha256(hol_reference)
         validate_prompt_context(row)
         if mode == "expand":
             base = dataset_for(row).prompt(row)
-            base_size = len(base.system_prompt) + len(base.user_prompt)
+            base_size = len(base.system_prompt) + len(base.user_prompt) + len(EXPANSION_RULES) + 2
             bundle, expansion = select_source_helpers(self.helpers, self.graph, evidence, self.config,
                                                        base_prompt_chars=base_size)
+            # The report keeps the shared selection, so that this arm stays comparable with context.
+            hol_reference, hol_info = self.source.render(bundle["helpers"])
+            expansion["hol_light_reference_chars"] = len(hol_reference)
+            row["hol_light_reference_context"] = hol_reference
+            row["metadata"].update(prompt_context={**policy, "hol_light": hol_info},
+                                   hol_light_stmt_sha256=sha256(hol_reference))
             report.update(arm=arm, source_helper_expansion=expansion,
                           settings={**settings, **{name: getattr(self.config, name) for name in EXPANSION_SETTINGS}})
             metadata = row["metadata"]["context_experiment"]
@@ -129,39 +148,39 @@ class ContextSelection:
         return row, report
 
 
+def select_source(source, helpers, named, graph, *, budget):
+    """Choose the definitions behind the selected HOL Light proof and the declarations that it uses."""
+    references = References(source)
+    vocabulary = references.vocabulary(source)
+    selection = Selection(budget, [references.root])
+    candidates, statements = [references.root, *vocabulary.definitions], {}
+    for item in vocabulary.needed(source.root.statement + "\n" + source.root.proof, depth=2):
+        selection.add_optional(item)
+    for location, node in zip(helpers, graph["nodes"][1:]):
+        snippet, required = references.find(location)
+        node["selection"] = "selected" if selection.add_optional(snippet, required) else "over_budget"
+        node["reference_chars"] = len(snippet.text)
+        node["vocabulary"] = [entry.name for entry in required]
+        candidates += [snippet, *required]
+        statements[node["id"]] = snippet
+    # The visited proofs also name definitions, short programs and theorems beyond the helper limits.
+    for location, edge in named:
+        snippet, required = references.find(location)
+        if snippet is None:
+            edge["reference_selection"] = "program_omitted"
+            continue
+        edge["reference_selection"] = "selected" if selection.add_optional(snippet, required) else "over_budget"
+        candidates += [snippet, *required]
+    return SourceSelection(statements, list(dict.fromkeys(candidates)), selection)
+
+
 def prepare_selection(record, config, *, dataset_root=DATASET_ROOT, catalog=None):
     baseline = baseline_view(record)
     source = load_source(record, config, dataset_root=dataset_root)
-    helpers, hints, graph, definitions = walk(source, config, catalog=catalog)
-    pinned, eligible, packages = source_packages(source, helpers, graph)
+    helpers, hints, graph, named = walk(source, config, catalog=catalog)
     source_budget = baseline["hol_light"]["budget_chars"] or config.source_context_chars
     isabelle_budget = baseline["isabelle"]["budget_chars"] or config.isabelle_context_chars
-    selection = Selection(source_budget, pinned)
-    for node, snippet, required in packages:
-        node["selection"] = ("selected" if selection.add_optional(snippet, required) else "over_budget")
-        node["reference_span"] = [snippet.start, snippet.end]
-        node["reference_chars"] = len(snippet.text)
-        node["vocabulary"] = [entry.name for entry in required]
-    imported = []
-    for snippet, edge in imported_definitions(definitions):
-        edge["reference_selection"] = "selected" if selection.add_optional(snippet) else "over_budget"
-        edge["reference_path"] = snippet.origin
-        edge["reference_span"] = [snippet.start, snippet.end]
-        imported.append(snippet)
-    query = identifiers(source.root.statement + "\n" + source.root.proof)
-    helper_symbols = frozenset().union(*(identifiers(helper.binding.statement) for helper in helpers))
-    query |= helper_symbols
-    ranked = sorted(eligible, key=lambda item: (-len(identifiers(item.text) & query), -item.start, item.name))
-    for item in ranked:
-        if identifiers(item.text) & query:
-            selection.add_optional(item)
-    candidates = [*pinned, *eligible, *imported]
-    if config.cross_file:
-        for node, snippet, required in packages:
-            if snippet.origin:
-                node["reference_path"] = snippet.origin
-                candidates.extend([snippet, *required])
-        candidates = list(dict.fromkeys(candidates))
-    hol_reference, hol_info = selection.finish(candidates)
-    target = target_facts.candidates(record, hints, helper_symbols, config, dataset_root=dataset_root)
-    return ContextSelection(record, config, baseline, isabelle_budget, graph, helpers, hol_reference, hol_info, *target)
+    selected = select_source(source, helpers, named, graph, budget=source_budget)
+    target = target_facts.candidates(record, hints, [helper.binding.statement for helper in helpers],
+                                     config, dataset_root=dataset_root)
+    return ContextSelection(record, config, baseline, isabelle_budget, graph, helpers, selected, target)

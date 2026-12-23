@@ -10,7 +10,7 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import diag
 STAGES = {
     "context": "Context preparation",
     "sketch": "Sketch generation",
-    "sketch_validation": "Sketch validation",
+    "sketch_validation": "Sketch refused by the safety guard",
     "prove": "Isabelle proof check",
 }
 PROOF_PHASES = {
@@ -81,7 +81,7 @@ def write_failure_report(path, *, output, total, outcomes, inspect_only=False, e
     lines = ["# Failure summary", "", f"[Run summary](../{path.name})", ""]
     groups = defaultdict(list)
     if error:
-        lines.append(f"**Run stopped.** {_diagnostic(error)}")
+        lines.append(f"**Run stopped.** {escape(error, quote=False)}")
     else:
         if inspect_only:
             outcomes = [

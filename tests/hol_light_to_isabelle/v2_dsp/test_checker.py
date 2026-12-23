@@ -91,21 +91,21 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual("timeout", result["failure_category"])
         self.assertEqual(1, len(self.fake.calls))
 
-    def test_admissions_ml_and_malformed_placeholders_are_rejected_before_native(self):
-        for proof in ("proof -\n sorry\nqed", "by sledgehammer", "proof -\n sledgehammer [timeout=1]\nqed",
-                      "proof -\n ML \\<open>fail ()\\<close>\nqed", "by (tactic \\<open>all_tac\\<close>)"):
+    def test_admissions_and_ml_are_rejected_before_native(self):
+        for proof in ("proof -\n sorry\nqed", "proof -\n ML \\<open>fail ()\\<close>\nqed",
+                      "by (tactic \\<open>all_tac\\<close>)"):
             with self.subTest(proof=proof):
                 result = self.check(proof)
                 self.assertFalse(result["verified"])
                 self.assertEqual("rejected_proof", result["failure_category"])
         self.assertEqual([], self.fake.calls)
 
-    def test_malformed_by_block_is_rejected_before_starting_isabelle(self):
-        result = self.check('by\n have "True" by simp\n show ?thesis by simp\nqed')
-        self.assertEqual("rejected_proof", result["failure_category"])
-        self.assertIn("proof - ... qed", result["verify_error"])
-        self.assertEqual([], self.fake.calls)
-        self.assertNotIn("workdir", result)
+    def test_every_other_sketch_reaches_isabelle_unchanged(self):
+        for proof in ('by\n have "True" by simp\n show ?thesis by simp\nqed', "using TrueI by simp",
+                      "proof -\n show True sledgehammer [timeout=1]\nqed simp_all"):
+            with self.subTest(proof=proof):
+                self.check(proof)
+                self.assertEqual(proof, self.fake.calls[-1][1])
 
     def test_native_error_details_are_exposed_in_top_level_failure(self):
         search = {"success": False, "target_closed": False,

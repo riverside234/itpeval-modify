@@ -13,7 +13,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import imp
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import (
     case_problems, timeout_hammer_case, run_proof_case, PreparedNative)
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.theory_context import validate_context
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import normalize_sketch
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import normalize_proof
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import read_result, NativeSearch
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
@@ -84,7 +84,8 @@ class RsumRegressionTests(unittest.TestCase):
     def test_positive_retry_bodies_validate_before_native_execution(self):
         for case in [*self.cases, timeout_hammer_case(self.config)]:
             with self.subTest(case=case.name):
-                self.assertEqual(case.record['isabelle_sketch'], normalize_sketch(case.record['isabelle_sketch']))
+                self.assertEqual(case.record['isabelle_sketch'],
+                                 normalize_proof(case.record['isabelle_sketch'], allow_hammer=True))
         case = timeout_hammer_case(self.config)
         fake_result = dict(success=False, target_closed=False, step_results=[],
                            failure_category='test_transport', error='reached native transport')
@@ -216,23 +217,31 @@ class RsumRegressionTests(unittest.TestCase):
                      'informal_proof':'Apply the triangle inequality and bound each scaled summand.'}
         draft = build_sketch_prompt(draft_row)
         for prompt in (direct, draft):
-            self.assertIn('product of two variable quantities is nonlinear', prompt.user_prompt)
-            self.assertIn('sum monotonicity', prompt.user_prompt)
-            self.assertIn("scalar's sign", prompt.user_prompt)
-            self.assertIn('Never use nlinarith', prompt.system_prompt)
-            self.assertIn("rule method resolves", prompt.user_prompt)
-            self.assertIn("before expanding scalar norms", prompt.user_prompt)
-            self.assertIn("bare sledgehammer is not a complete proof body", prompt.user_prompt)
+            for phrase in ('product of two variable quantities is nonlinear', 'sum monotonicity', "scalar's sign",
+                           'Never use nlinarith', 'rule method resolves', 'before expanding scalar norms',
+                           'bare sledgehammer is not a complete proof body'):
+                self.assertIn(phrase, prompt.system_prompt)
 
     def test_hundred_single_worker_batch_prepares_exact_import_heaps(self):
         plan = parallel.ParallelPlan(1,1,1,8,12,64,1,8)
         parent = self.path/'parent', 'DSP_Native_test'
-        with patch.object(DspConfig,'metadata',return_value={'backend_fingerprint':'test'}), patch.object(
-            parallel,'prepare_dependencies'), patch.object(parallel.NativeSearch,'infrastructure',return_value=parent), patch.object(
-            import_cache,'prepare_import_parents',return_value=({'fixture':'parent'},{'ok':True})) as heaps:
-            config, backend, factory = parallel.prepare_batch(self.config, self.records, plan)
-        self.assertEqual(self.records, heaps.call_args.args[1])
-        self.assertEqual({'fixture':'parent'}, factory(config).import_parents)
+        for heaps_on_disk in ({'heaps/HOL': 'digest'}, {}):
+            order = Mock()
+            order.adapter.return_value = parent
+            order.imports.return_value = {'fixture':'parent'}, {'ok':True}
+            with self.subTest(first_run=not heaps_on_disk), patch.object(DspConfig,'metadata',return_value={
+                'backend_fingerprint':'test', 'session_heaps_sha256':heaps_on_disk}), patch.object(
+                parallel,'build_sessions',order.hol), patch.object(
+                parallel.NativeSearch,'infrastructure',order.adapter), patch.object(
+                import_cache,'prepare_import_parents',order.imports):
+                config, backend, factory = parallel.prepare_batch(self.config, self.records, plan)
+                # The import heaps compile what they need, so no other library session is built.
+                self.assertEqual([*([] if heaps_on_disk else ['hol']), 'adapter', 'imports'],
+                                 [name for name, *_ in order.mock_calls])
+                if not heaps_on_disk:
+                    self.assertEqual({'HOL'}, order.hol.call_args.args[1])
+                self.assertEqual(self.records, order.imports.call_args.args[1])
+                self.assertEqual({'fixture':'parent'}, factory(config).import_parents)
 
     def test_retry_cli_runs_only_failed_proof_searches(self):
         with patch.object(retry.DspConfig,'load',return_value=self.config), patch.object(
@@ -253,8 +262,7 @@ class RsumRegressionTests(unittest.TestCase):
             with self.subTest(failed=failed), patch.object(lab.DspConfig,'load',return_value=self.config), patch.object(
                 lab.DspConfig,'metadata',return_value={'backend_fingerprint':'test'}), patch.object(
                 lab,'plan_parallel',return_value=parallel.ParallelPlan(1,1,1,8,12,64,1,8)), patch.object(
-                lab,'snapshot_infrastructure'), patch.object(lab.NativeSearch,'infrastructure',return_value=(self.path,'test')), patch.object(
-                lab,'prepare_dependencies',return_value={'ok':True}), patch.object(
+                lab,'snapshot_infrastructure'), patch.object(lab,'prepare_adapter',return_value=(self.path,'test')), patch.object(
                 lab,'prepare_import_parents',return_value=({}, {'ok':True,'import_sets':1})), patch.object(
                 lab,'run_fixture') as fixture, patch.object(lab.Checker,'check_context') as context, patch.object(
                 lab,'run_proof_case',return_value={'ok':not failed,'result':{'verified':not failed,
@@ -263,7 +271,7 @@ class RsumRegressionTests(unittest.TestCase):
                     'search_summary':{'hammer_attempts':1, 'hammer_successes':int(not failed)}}}) as prove, contextlib.redirect_stdout(io.StringIO()):
                 result = lab.run_lab_preflight(config_path='unused', records=self.records, scope=self.scope,
                     output_root=self.path/str(failed), controls_override=[timeout_hammer_case(self.config)], extra_proof_cases=self.cases,
-                    include_contexts=False, include_fixture=False, include_dataset_cases=False, warm_dependencies=True)
+                    include_contexts=False, include_fixture=False, include_dataset_cases=False)
             self.assertEqual(not failed, result['ok'])
             self.assertEqual(not failed, result['dataset_checks_ok'])
             self.assertFalse(result['contexts_ok'])

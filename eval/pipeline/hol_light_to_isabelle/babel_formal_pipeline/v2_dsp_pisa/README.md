@@ -81,15 +81,15 @@ python -m "${PIPE}.lab_preflight" \
   --dataset both --all-targets
 ```
 
-With the current data it checks **all 262 target contexts** (163 Babel, 99 Hundred
+With the current data it checks **all 320 target contexts** (163 Babel, 157 Hundred
 Theorems), setup, 16 proof controls, and three real-theorem proof checks. Controls
 cover explicit methods, the original heuristic order, forced `normalhammer`,
 `using` facts, comments, multiple gaps, nested proofs, local definitions, invalid
 methods, self/later references, admissions, unsafe commands, and incomplete goals.
 Forced hammer is diagnostic only; normal runs use the original search order.
 
-For a smaller first pass omit `--all-targets`: 32 representative/sentinel contexts
-across 29 topics, **54 total checks**. That does not establish readiness for every
+For a smaller first pass omit `--all-targets`: 43 representative/sentinel contexts
+across 40 topics, **65 total checks**. That does not establish readiness for every
 target. Add `--plan-only` to inspect coverage without executing or writing outputs.
 Filters include `--dataset hundred-theorems`, `--topic ...`, and `--target-key ...`.
 Repeat `--input <records.jsonl>` to use saved record files instead of extraction.

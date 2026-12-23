@@ -39,7 +39,7 @@ class ContextConfig:
     max_source_phrases: int = 12_000
     max_import_files: int = 16
     max_import_chars: int = 256_000
-    max_fact_candidates: int = 24
+    max_fact_candidates: int = 16
     max_prompt_chars: int = 100_000
     max_helper_proof_chars: int = 12_000
     max_total_helper_proof_chars: int = 32_000

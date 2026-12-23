@@ -12,11 +12,11 @@ from eval.pipeline.proof_transfer.llm import async_draft_model, call_draft_model
 
 from ..common import prompt_hash
 from ..prompt import Prompt
-from ...context_helpers.prompts import BUNDLE_FIELD, render_helper
-from .input_contract import normalize_proof, normalize_sketch
+from ...context_helpers.prompts import BUNDLE_FIELD, SUPPORT_TITLE, render_helper
+from .input_contract import normalize_proof
 from .runtime import CANCEL_EVENT
 
-PROMPT_VERSION = "isabelle2026_proof_completion_v3"
+PROMPT_VERSION = "isabelle2026_proof_completion_v4"
 SYSTEM_PROMPT = (
     "Complete the requested Isabelle2026/HOL proof. The declaration and executed proof prefix "
     "are authoritative. For a local repair, start from the reported replacement state. Use the "
@@ -70,7 +70,8 @@ FEEDBACK_TASK = (
 
 FULL_TASK = (
     "Return the whole proof body after the fixed declaration and proof prefix. Begin with by or "
-    "proof, and close the theorem and every local goal. Reuse sound parts of the sketch, and replace "
+    "proof, or with the using or unfolding facts that either needs, and close the theorem and every "
+    "local goal. Reuse sound parts of the sketch, and replace "
     "every gap with an explicit Isabelle justification. If a sketch claim is overgeneralized or "
     "missing a premise, prove a suitable intermediate claim and update its later uses. Facts introduced in "
     "the old sketch must be established in the new proof before they are used. Use the failure "
@@ -160,12 +161,15 @@ def build_prompt(record, sketch, obligation, *, site, failed_site=None, local_fa
         add("HOL LIGHT MASKED REFERENCE", record.get("hol_light_reference_context"), 6000)
     add("AVAILABLE ISABELLE REFERENCE",
         record.get("isabelle_prompt_context") or record.get("isabelle_context_before_target"), 16000)
-    helper_budget = 8000
+    helpers, helper_budget = [], 8000
     for helper in (record.get(BUNDLE_FIELD) or {}).get("helpers", ()):
-        evidence = render_helper(helper)
-        if len(evidence) <= helper_budget:
-            sections.append(evidence)
-            helper_budget -= len(evidence)
+        # A helper whose proof does not fit keeps its statement.
+        for evidence in (render_helper(helper), render_helper(helper, with_proof=False)):
+            if len(evidence) <= helper_budget:
+                helpers.append(evidence)
+                helper_budget -= len(evidence)
+                break
+    add(SUPPORT_TITLE, "\n\n".join(helpers), None)
     return Prompt(SYSTEM_PROMPT, task + "\n\n" + "\n\n".join(sections), PROMPT_VERSION)
 
 
@@ -277,8 +281,7 @@ class ProofCompletion:
                 attempt["response"] = getattr(response, "metadata", {})
                 candidate = visible_text(response)
                 stage = "validation"
-                proof = normalize_sketch(candidate, allow_hammer=False,
-                                         allow_fact_prefix=patch is not None)
+                proof = normalize_proof(candidate)
                 stage = "isabelle"
                 _remaining(deadline)
                 checked = native.request(record, proof, directory=directory / job,

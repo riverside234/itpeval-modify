@@ -21,7 +21,9 @@ DEFAULT_DESTINATION = "external/afp-2026"
 DEFAULT_ARCHIVE = "itpeval/.downloads/afp-2026-10-26.tar.gz"
 DEFAULT_CONFIG = "eval/configs/hol_light_to_isabelle/v2_dsp_2026.local.json"
 REQUIRED_THEORIES = {"Triangle": "Angles", "Cayley_Hamilton": "Square_Matrix",
-                     "Pratt_Certificate": "Pratt_Certificate"}
+                     "Pratt_Certificate": "Pratt_Certificate",
+                     "Liouville_Numbers": "Liouville_Numbers_Misc", "Perfect-Number-Thm": "Sigma",
+                     "Koenigsberg_Friendship": "MoreGraph"}
 
 
 def atomic_json(path: Path, data):

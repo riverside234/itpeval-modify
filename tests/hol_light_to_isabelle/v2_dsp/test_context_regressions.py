@@ -86,6 +86,18 @@ class ContextRegressions(unittest.TestCase):
             native.stage_auxiliary_files('ML_file "../elsewhere.ML"', 'Bertrand', DspConfig(), self.job)
         self.assertFalse(list(self.job.iterdir()))
 
+    def test_countable_theory_loads_its_ml_file_from_the_distribution(self):
+        row = next(r for r in self.records if r['target_key'] == 'rat_denum')
+        context = validate_context(row)
+        relative, path = '../Tools/BNF/bnf_lfp_countable.ML', '~~/src/HOL/Tools/BNF/bnf_lfp_countable.ML'
+        self.assertIn(relative, context.prefix)
+        prefix, _ = native.resolve_imports(context.prefix, DspConfig(), theory_name=context.theory_name)
+        self.assertNotIn(relative, prefix)
+        self.assertIn(path, prefix)
+        self.assertEqual(context.prefix.count('\n'), prefix.count('\n'))
+        self.assertEqual([], native.stage_auxiliary_files(prefix, context.theory_name, DspConfig(), self.job))
+        self.assertFalse(list(self.job.iterdir()))
+
     def test_stale_polynomial_inputs_explain_reextraction_without_running_isabelle(self):
         row = next(r for r in self.records if r['topic'].startswith('089_'))
         context = validate_context(row)

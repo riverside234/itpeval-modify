@@ -9,7 +9,7 @@ import re
 
 from ..most_match_pipeline.common import fingerprint, repo_path
 from .contracts import ContextConfig, SelectionFailure
-from .source_index import Binding, SourceView, _index_files, read_pinned_source
+from .source_index import Binding, SourceView, index_source, read_pinned_source
 
 LOAD_PATH = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.ml")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -35,8 +35,6 @@ def unique_keys(items):
 class LoadFile:
     proof: Path
     proof_sha256: str
-    statement: Path | None = None
-    statement_sha256: str = ""
 
 
 class LoadCatalog:
@@ -58,34 +56,21 @@ class LoadCatalog:
         for name, item in data["files"].items():
             if logical_path(name) != name or not isinstance(item, dict):
                 raise ValueError("invalid HOL Light load manifest entry: " + name)
-            required = {"proof", "proof_sha256"}
-            if set(item) not in (required, required | {"statement", "statement_sha256"}):
-                raise ValueError("invalid proof or statement fields in HOL Light load manifest: " + name)
-
-            def checked(label):
-                if (logical_path(item[label]) != item[label] or not isinstance(item[label], str)
-                        or not isinstance(item[label + "_sha256"], str)
-                        or not SHA256.fullmatch(item[label + "_sha256"])):
-                    raise ValueError(f"expected a relative .ml path and SHA-256 for {name} {label}")
-                path = repo_path(root / item[label])
-                if not path.is_relative_to(root):
-                    raise ValueError("HOL Light load manifest path escapes its root: " + name)
-                return path, item[label + "_sha256"]
-
-            proof, proof_sha = checked("proof")
-            statement, statement_sha = checked("statement") if "statement" in item else (None, "")
-            self.files[name] = LoadFile(proof, proof_sha, statement, statement_sha)
+            if set(item) != {"proof", "proof_sha256"}:
+                raise ValueError("expected proof and proof_sha256 in HOL Light load manifest: " + name)
+            proof, digest = item["proof"], item["proof_sha256"]
+            if logical_path(proof) != proof or not isinstance(digest, str) or not SHA256.fullmatch(digest):
+                raise ValueError("expected a relative .ml path and SHA-256 in HOL Light load manifest: " + name)
+            path = repo_path(root / proof)
+            if not path.is_relative_to(root):
+                raise ValueError("HOL Light load manifest path escapes its root: " + name)
+            self.files[name] = LoadFile(path, digest)
 
     def source(self, entry):
         if entry not in self.loaded:
-            proof = read_pinned_source(entry.proof, self.config.max_source_chars, entry.proof_sha256)
-            masked = read_pinned_source(entry.statement, self.config.max_source_chars, entry.statement_sha256) \
-                if entry.statement is not None else ""
-            index, snippets = _index_files(proof, masked, self.config)
-            self.loaded[entry] = SourceView(
-                index, None, entry.proof.relative_to(self.repo).as_posix(),
-                entry.statement.relative_to(self.repo).as_posix() if entry.statement is not None else "",
-                entry.proof_sha256, entry.statement_sha256, snippets)
+            text = read_pinned_source(entry.proof, self.config.max_source_chars, entry.proof_sha256)
+            self.loaded[entry] = SourceView(index_source(text, self.config), None,
+                                            entry.proof.relative_to(self.repo).as_posix(), entry.proof_sha256)
         return self.loaded[entry]
 
 
@@ -197,6 +182,4 @@ class LoadTimeline:
     def provenance(self, location):
         part = self.slices[location.scope]
         return {"source_path": part.source.proof_path, "source_sha256": part.source.proof_sha256,
-                "masked_path": part.source.statement_path or None,
-                "masked_sha256": part.source.statement_sha256 or None,
                 "load_chain": list(part.chain), "source_scope": location.scope}

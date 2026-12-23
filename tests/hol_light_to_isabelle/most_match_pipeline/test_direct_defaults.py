@@ -98,10 +98,10 @@ class DirectDefaultTests(unittest.TestCase):
         for phrase in ('meta-implication', 'case_name.prems', 'case_name.IH',
                        'existential needs a witness', 'A bare proof applies',
                        'standalone sledgehammer gap'):
-            self.assertIn(phrase, direct.user_prompt)
-        self.assertNotIn('TARGET PROOF STATE AND INDUCTION', draft.user_prompt)
-        self.assertEqual('most_match_sketch_v4', draft.version)
-        self.assertNotIn('draft', direct.system_prompt.lower().replace('informal draft', ''))
+            self.assertIn(phrase, direct.system_prompt)
+        self.assertNotIn('PROOF STATE AND INDUCTION', draft.system_prompt)
+        self.assertEqual('most_match_sketch_v5', draft.version)
+        self.assertNotIn('draft', direct.system_prompt.lower())
 
     def test_repair_diagnostics_retain_inner_failure_and_report_success_separately(self):
         original = dict(mode='search', success=False, source_state='4', line='12',
@@ -154,19 +154,19 @@ class CompactCanonRegressionTests(unittest.TestCase):
         raw = extract_records(topic='Canonical_Models', target_key='compact_canon_qfree')[0]
         record = export_dsp.export_record(raw, sketch_source=MODE)
         prompt = build_direct_sketch_prompt(record)
-        self.assertEqual('most_match_direct_sketch_v7', prompt.version)
+        self.assertEqual('most_match_direct_sketch_v8', prompt.version)
         self.assertIn(raw['hol_light_proof'], prompt.user_prompt)
         self.assertIn(raw['isabelle_prompt_context'], prompt.user_prompt)
         self.assertNotIn(raw['isabelle_theory_template'], prompt.user_prompt)
         self.assertLessEqual(len(raw['isabelle_prompt_context']), 8000)
         for phrase in ('mono[OF sub pV]', 'comprehension binder order',
                        'prove their equality', 'opaque predicates', 'obtains declaration'):
-            self.assertIn(phrase, prompt.user_prompt)
+            self.assertIn(phrase, prompt.system_prompt)
         self.assertEqual(self.row['hol_light_proof'], raw['hol_light_proof'])
         self.assertEqual(self.row['isabelle_statement'], raw['isabelle_statement'])
         draft = build_sketch_prompt(export_dsp.export_record({**raw, 'draft':'Use finite satisfiability.'}))
-        self.assertNotIn('HELPER APPLICATIONS AND REPRESENTATION MATCHING', draft.user_prompt)
-        self.assertEqual('most_match_sketch_v4', draft.version)
+        self.assertNotIn('HELPER APPLICATIONS', draft.system_prompt)
+        self.assertEqual('most_match_sketch_v5', draft.version)
 
     def test_terminal_timeout_metrics_and_failed_repair_keep_actual_search_error(self):
         original = dict(mode='search', success=False, source_state='9', line='56',
@@ -215,8 +215,8 @@ class CompactPremiseRegressionTests(unittest.TestCase):
         self.assertTrue(all('/stmts/isabelle/' in s for s in origins))
         self.assertFalse(any('Canonical_Models.thy' in s for s in origins))
         direct=build_direct_sketch_prompt(export_dsp.export_record(raw,sketch_source=MODE))
-        self.assertIn('enumerate every premise',direct.user_prompt)
-        self.assertIn('quantifier-free condition implicit',direct.user_prompt)
+        self.assertIn('enumerate every premise',direct.system_prompt)
+        self.assertIn('quantifier-free condition implicit',direct.system_prompt)
         # Old saved records remain usable for backend-only retries.
         from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import validate_prompt_context
         validate_prompt_context(row)

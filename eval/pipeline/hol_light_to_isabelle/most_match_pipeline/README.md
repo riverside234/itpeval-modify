@@ -67,7 +67,7 @@ python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
   --expected-contexts 112
 ```
 
-This uses the dedicated example config; append `--config path/to/your.local.json` if your lab paths differ. It selects exactly the 112 failed contexts across eight topics. It **does not rerun** the 241 passed contexts, the successful native fixture, the 11 successful proof controls or the successful Cross3 proof. Installation/source validation and dependency/native/import-heap setup still run because the selected contexts require them. There are 112 context tests plus five prerequisite/selection checks. Append `--plan-only` to inspect the selection without executing Isabelle.
+This uses the dedicated example config; append `--config path/to/your.local.json` if your lab paths differ. It selects exactly the 112 failed contexts across eight topics. It **does not rerun** the 241 passed contexts, the successful native fixture, the 11 successful proof controls or the successful Cross3 proof. Installation/source validation and native/import-heap setup still run because the selected contexts require them. There are 112 context tests plus four prerequisite/selection checks. Append `--plan-only` to inspect the selection without executing Isabelle.
 
 `--failed-from` is deliberately different from `--resume-from`: it selects historical failures even when the checker has changed, never copies previous passes, and labels the new report `failed_only`. A successful retry establishes only this subset. Missing failed targets or unknown failed checks are errors, not silently dropped tests. Do not combine it with `--all-targets` or `--resume-from`.
 
@@ -97,7 +97,7 @@ python -m "$PIPE.v2_dsp.lab_preflight" --expected-root "$PWD" \
   --memory-per-worker-gb 12 --expected-contexts 65
 ```
 
-Selection covers first/middle/last declarations, longest selected proofs, deepest scopes and every source library in each matched topic. Eleven positive/negative native controls, the ML reconstruction fixture, a real Cross3 proof, setup and dependency checks give **83 checks** in this snapshot. A representative pass establishes readiness only for those contexts. To check every candidate:
+Selection covers first/middle/last declarations, longest selected proofs, deepest scopes and every source library in each matched topic. Eleven positive/negative native controls, the ML reconstruction fixture, a real Cross3 proof and the setup checks give **82 checks** in this snapshot. A representative pass establishes readiness only for those contexts. To check every candidate:
 
 ```bash
 python -m "$PIPE.v2_dsp.lab_preflight" --expected-root "$PWD" \
@@ -114,7 +114,7 @@ The new `p9` checker adds import heaps, so old `p8` passes cannot be resumed as 
 
 ### Import heaps and measured performance
 
-Dependency sessions have separate `--dependency-jobs` (default up to 4) and `--dependency-threads` (default up to 8) limits. They do not inherit the 1-thread-per-theorem policy. Dependency builds use `parallel_proofs=1`; theorem/checker builds retain `parallel_proofs=0`. CPU and memory caps apply (dependency admission reserves at least 1 GiB per thread and at least `--memory-per-worker-gb` per session; these are estimates, not hard limits).
+Library builds have separate `--dependency-jobs` (default up to 8) and `--dependency-threads` (default up to 8) limits. They do not inherit the 1-thread-per-theorem policy. Dependency builds use `parallel_proofs=1`; theorem/checker builds retain `parallel_proofs=0`. CPU and memory caps apply (dependency admission reserves at least 1 GiB per thread and at least `--memory-per-worker-gb` per session; these are estimates, not hard limits).
 
 The `77cbbe9` log shows why this matters: HOL-Analysis took 34m44s and its dependent HOL-Complex_Analysis took another 3m21s, under the old `-j 60 -o threads=1 -o parallel_proofs=0` policy. The total 39m dependency build used only 1.35 CPU-seconds per wall-second. More session jobs could not accelerate that dependency chain. Build options are described in the [official Isabelle options](https://github.com/isabelle-prover/mirror-isabelle/blob/master/etc/options).
 
@@ -392,7 +392,7 @@ that the new model sample, or the old structurally flawed sample, will close.
 
 `--workers` accepts 1–60; default 1 preserves existing serial behavior. With parallel jobs, the default is one Isabelle thread per worker. Effective workers are capped by CPU affinity and available memory divided by `--memory-per-worker-gb` (most-match default 12 GiB; Babel/Hundred default 4 GiB). Thus 60 most-match workers ordinarily require at least 60 available CPUs and roughly 720 GiB available RAM at the default allowance. This is a scheduling allowance, not an enforced process memory limit; long theory imports can require more. Increase the allowance or reduce workers if the lab shows memory pressure. The effective plan is printed and recorded.
 
-Dependency sessions and the native adapter are prepared once, followed by the exact-import heaps described above. Each most-match target uses only its matching original imports; complete owning sessions never become the target parent. Each job has a unique session and directory, with `-j 1` and its own deadline/process group. Only the coordinator writes shared reports/results. Verification checkpoints preserve completed samples, and resume checks their fingerprints. Ctrl-C cancels queued jobs and terminates only owned Isabelle/ATP descendants.
+The native adapter is prepared once, followed by the exact-import heaps described above. Complete library sessions are not built, because no worker loads them. Each most-match target uses only its matching original imports; complete owning sessions never become the target parent. Each job has a unique session and directory, with `-j 1` and its own deadline/process group. Only the coordinator writes shared reports/results. Verification checkpoints preserve completed samples, and resume checks their fingerprints. Ctrl-C cancels queued jobs and terminates only owned Isabelle/ATP descendants.
 
 The shared Babel/Hundred native runner, Prove command and lab preflight also accept these parallel flags. Do not launch multiple batches against the same output files. No separate replay verification has been reintroduced.
 

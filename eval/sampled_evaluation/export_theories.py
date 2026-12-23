@@ -12,7 +12,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.theory_context import validate_context
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import normalize_proof
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import (
-    NativeFailure, import_tokens, quote, resolve_imports, stage_auxiliary_files,
+    NativeFailure, import_tokens, locate_distribution_files, quote, resolve_imports, stage_auxiliary_files,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
 
@@ -41,6 +41,7 @@ def _theory_prefix(record, context, config):
             if not isinstance(after, str) or not re.fullmatch(qualification, after):
                 raise ValueError(f"invalid saved Isabelle import for {before}")
             prefix = prefix[:token.start] + quote(after) + prefix[token.end:]
+        prefix = locate_distribution_files(prefix)
 
     # The native harness inherits Main through DSP_Native.
     if record.get("verification_method") == "isabelle2026_native_completion" or search:

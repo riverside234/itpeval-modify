@@ -36,13 +36,15 @@ class ClientTests(unittest.TestCase):
         response = SimpleNamespace(
             output_text="VISIBLE", status="completed",id="api-response",model="gpt-6.1-terra",
             usage={"input_tokens":10,"output_tokens":12,"total_tokens":22,
+                   "input_tokens_details":{"cached_tokens":6,"cache_write_tokens":3},
                    "output_tokens_details":{"reasoning_tokens":8}})
         client,factory = self.api(response)
         with patch.dict("sys.modules",{"openai":SimpleNamespace(OpenAI=factory)}), patch.dict(
                 os.environ,{"OPENAI_API_KEY":"test-key"}):
             result = generate_text(system_prompt="SYSTEM",user_prompt="USER",config=InferenceConfig())
         self.assertEqual("VISIBLE",result)
-        self.assertEqual(8,result.metadata["usage"]["reasoning_tokens"])
+        self.assertEqual({"input_tokens":10,"output_tokens":12,"total_tokens":22,"reasoning_tokens":8,
+                          "cached_tokens":6,"cache_write_tokens":3},result.metadata["usage"])
         factory.assert_called_once_with(api_key="test-key")
         self.assertEqual({"effort":"medium"},client.responses.create.call_args.kwargs["reasoning"])
         self.assertEqual("gpt-6.1-terra",client.responses.create.call_args.kwargs["model"])

@@ -16,15 +16,33 @@ Use the aligned `eval/data/proofs.json` and `eval/data/stmts.json` records
 whose source is `hundred-theorems`. Only HOL Light completed proofs are read.
 The [optional reference proof mode](../README.md#include-isabelle-helper-proofs-in-the-model-context) uses aligned earlier Isabelle proofs in model prompts. The default reference context is masked.
 
-The current aligned inputs contain **58 file groups**. The default inventory
-finds **99 unique case-insensitive name matches in 13 file groups**. These
-include helper lemmas from the library files; they are not 99 independently
-reviewed statements of the famous 100 theorems. A matching filename/title
-alone does not establish theorem correspondence. Some aligned target files
-contain no named theorem declaration.
+The current aligned inputs contain **58 file groups**. A target needs the
+same theorem on both sides of a group, and 24 groups provide **157 targets**.
 
-Automatic matches have `semantic_alignment_verified=false`. Review those
-statements for a final semantic cohort. Use `manifests/hundred_targets.json`
+| Pairs | Count |
+|---|---:|
+| Same name on both sides, ignoring case | 93 |
+| Different names, listed in `manifests/hundred_targets.json` | 64 |
+
+They include helper lemmas from the library files, so they are not 157
+statements of the famous 100 theorems. The 24 pairs in `Set` can never be
+checked, because every Isabelle session already contains that theory. This
+leaves 133 targets for experiments.
+
+The other 34 groups have no pair.
+
+| Reason | Groups |
+|---|---|
+| The Isabelle file does not contain the HOL Light theorem | 002, 004, 010, 017, 025, 026, 035, 042, 051, 057, 064, 066, 071, 073, 075, 079, 085, 091, 097 |
+| The two statements differ too much for a direct translation | 037, 046, 054, 061, 072, 090 |
+| The HOL Light theorem is computed by a program and has no literal statement | 014 |
+| The Isabelle file has no named theorem | 001, 093, 096 |
+| The Isabelle theory belongs to Main | 044, 058, 060, 063, 069 |
+
+All matches have `semantic_alignment_verified=false`. The renamed pairs were
+chosen by comparing both statements and still need a human review. Three
+entries have the status `rejected`. They remove pairs whose names match but
+whose statements differ. Use `manifests/hundred_targets.json`
 or `--manifest <repo-relative-path>` to add renamed mappings. For example:
 
 ```json
@@ -46,7 +64,7 @@ or `--manifest <repo-relative-path>` to add renamed mappings. For example:
 ```
 
 Replace the placeholders after reviewing the two statements. The checked-in
-manual manifest starts empty. `--verified-only` therefore needs reviewed
+manifest has no `verified` entry yet. `--verified-only` therefore needs reviewed
 entries before it can produce records. Duplicate or ambiguous source/target
 names are excluded from automatic pairing. The coverage report identifies
 unmatched declarations and masked source statements without an extracted
@@ -98,7 +116,7 @@ Defaults:
 ```text
 eval/results/hol_light_to_isabelle_v2/hundred-theorems/
 ├── inventory.json                         # explicitly requested above
-├── hundred_theorems_v2_records.jsonl       # 99 records for current inputs
+├── hundred_theorems_v2_records.jsonl       # 157 records for current inputs
 ├── hundred_theorems_v2_records.jsonl.coverage.json
 ├── hundred_theorems_v2_drafts.jsonl
 ├── v2-itpeval/
@@ -275,7 +293,7 @@ target context as accepted. Run the shared `v2_dsp.lab_preflight --dataset both 
 from the Babel package for a consolidated report under
 `eval/preflight_results/isabelle2026/`; see the linked guide for the full command.
 
-The local regression suite validates all 58 aligned groups, the 99 emitted
+The local regression suite validates all 58 aligned groups, the 157 emitted
 contexts, compatibility paths, visible-only Draft generation, both handoffs,
 and the native checker using fake transports. Native Isabelle2026 and live API experiments
 still require the lab environment.
@@ -284,12 +302,12 @@ The default backend remains in `v2_dsp/`. Original DSP/PISA/Isabelle2021 is pres
 in the separate `v2_dsp_pisa/` frontend, with `v2_dsp_2021.example.json` and isolated
 outputs. Neither DSP backend performs separate replay verification. See the
 [Babel guide](../babel_formal_pipeline/v2_dsp/README.md) for the full
-`--dataset both --all-targets --expected-contexts 262` lab command. Matching AFP
-sources are required for 31 Hundred candidates; the 24 inherited core Set targets
+`--dataset both --all-targets --expected-contexts 320` lab command. Matching AFP
+sources are required for 42 Hundred candidates; the 24 inherited core Set targets
 are reported separately as unavailable context in preflight.
 
 The November 2 context fixes preserve lifting registration commands during proof
-masking (`hundred_theorems_repair_p2`). Re-extract older factor/remainder Polynomial
+masking (`hundred_theorems_repair_p3`). Re-extract older factor/remainder Polynomial
 records before experiments and regenerate their dependent Draft/Sketch artifacts.
 The shared full preflight extracts fresh contexts when `--input` is omitted.
 Bertrand contexts require the pinned AFP companion `bertrand.ML`; the native loader

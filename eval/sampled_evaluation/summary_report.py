@@ -11,6 +11,7 @@ from .failure_report import category_of, target_label
 
 def _usage(name, requests):
     inputs = [r.get("input_tokens", r.get("prompt_tokens")) for r in requests]
+    cached = [r.get("cached_tokens") for r in requests]
     outputs = [r.get("output_tokens", r.get("completion_tokens")) for r in requests]
 
     def tokens(values):
@@ -19,7 +20,8 @@ def _usage(name, requests):
         return f"{sum(v or 0 for v in values):,}"
 
     known = sum(a is not None and b is not None for a, b in zip(inputs, outputs))
-    return f"| {name} | {len(requests)} | {tokens(inputs)} | {tokens(outputs)} | {known}/{len(requests)} |"
+    return (f"| {name} | {len(requests)} | {tokens(inputs)} | {tokens(cached)} | {tokens(outputs)} "
+            f"| {known}/{len(requests)} |")
 
 
 def _cost(outcomes, summary, llm, concurrency):
@@ -36,8 +38,8 @@ def _cost(outcomes, summary, llm, concurrency):
         model = profile["model"]
         lines.append(f"- Completion model `{model['model']}` ({model['provider']}, "
                      f"{model['reasoning_effort']}, concurrency {profile['concurrency']})")
-    lines += ["", "| Stage | Attempts | Input tokens | Output tokens | Usage reported |",
-              "|---|---:|---:|---:|---:|", _usage("Sketch", sketches)]
+    lines += ["", "| Stage | Attempts | Input tokens | Input from cache | Output tokens | Usage reported |",
+              "|---|---:|---:|---:|---:|---:|", _usage("Sketch", sketches)]
     if profile:
         lines.append(_usage("Completion", [(a.get("response") or {}).get("usage") or {} for a in attempts]))
     timings = []
@@ -119,6 +121,11 @@ def write_report(path, *, sample, arm, output, duration, summary=None, outcomes=
     lines = [f"# {sample['dataset']} · {arm} · {mode}", "",
              f"Seed **{sample['seed']}** · **{count}/{sample['population']}** sampled · "
              f"Elapsed time **{duration:.1f} s** this invocation", ""]
+    excluded = sample.get("excluded")
+    if excluded:
+        lines += [f"The population leaves out {sum(excluded.values())} extracted targets from theories in "
+                  f"Isabelle's Main ({', '.join(f'`{name}`' for name in sorted(excluded))}). Isabelle always "
+                  "loads their proofs, so they cannot be checked in isolation.", ""]
     failures = {}
     if error:
         lines.append(f"**Run stopped.** {error}")

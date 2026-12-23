@@ -1,4 +1,6 @@
 """Regressions from the setup/search audit; no native or model calls."""
+import re
+import shutil
 import tempfile
 import time
 import unittest
@@ -7,10 +9,10 @@ from unittest.mock import Mock, patch
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import RESULTS_DIR, repo_path
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker import Checker
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import normalize_sketch
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import normalize_proof
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure, NativeSearch, resolve_imports
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig, NATIVE_DIR
 
 
 BACKEND = {"backend": "isabelle-native", "isabelle_version": "Isabelle2026"}
@@ -24,6 +26,52 @@ class NativeAuditTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name)
 
+    def test_worker_sources_avoid_catch_all_handlers(self):
+        # Isabelle/ML stops with "Handler catches all exceptions" and no target
+        # can run. Use Exn.capture and Exn.reraise instead.
+        catch_all = re.compile(r"\bhandle\s+(?:_|[a-z][A-Za-z_0-9']*)\s*=>")
+        self.assertTrue(catch_all.search("f x handle exn => (report (); Exn.reraise exn)"))
+        self.assertFalse(catch_all.search('f x handle ERROR message => NONE'))
+        for path in sorted(NATIVE_DIR.rglob("*")):
+            if path.suffix in {".ML", ".thy"}:
+                source = re.sub(r"\(\*.*?\*\)", "", path.read_text(encoding="utf-8"), flags=re.S)
+                self.assertIsNone(catch_all.search(source), path.name)
+
+    def test_shared_session_file_is_rewritten_only_when_it_changes(self):
+        native = NativeSearch(DspConfig())
+        with patch("eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search.RUNTIME_DIR",
+                   str(self.path)), patch.object(native, "run_build", return_value=0):
+            directory, name = native.infrastructure(deadline=time.monotonic() + 10)
+            root = directory / "ROOT"
+            self.assertIn(name, root.read_text(encoding="utf-8"))
+            written = root.stat().st_mtime_ns
+            native.infrastructure(deadline=time.monotonic() + 10)
+            self.assertEqual(written, root.stat().st_mtime_ns)
+            root.write_text("", encoding="utf-8")  # An interrupted write must not survive.
+            native.infrastructure(deadline=time.monotonic() + 10)
+            self.assertIn(name, root.read_text(encoding="utf-8"))
+
+    def test_only_compiled_sources_name_the_adapter_heap(self):
+        # The import heaps are built on this session, so a new name rebuilds them all.
+        module = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search."
+        sources = self.path / "native"
+        shutil.copytree(NATIVE_DIR, sources)
+        native = NativeSearch(DspConfig())
+
+        def session():
+            with patch(module + "NATIVE_DIR", sources), patch(module + "RUNTIME_DIR", str(self.path)), patch.object(
+                    native, "run_build", return_value=0):
+                return native.infrastructure(deadline=time.monotonic() + 10)[1]
+
+        first = session()
+        (sources / "release_sources.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(first, session())
+        with (sources / "dsp_native.ML").open("a", encoding="utf-8") as stream:
+            stream.write("(* changed *)\n")
+        self.assertNotEqual(first, session())
+        native = NativeSearch(DspConfig(base_session="HOL-Library"))
+        self.assertNotEqual(first, session())
+
     def test_submillisecond_ml_limits_cannot_silently_disable_timeouts(self):
         for name in ("step_timeout_s", "hammer_timeout_s", "preplay_timeout_s"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "0.001"):
@@ -35,18 +83,18 @@ class NativeAuditTests(unittest.TestCase):
                      r'"Pure.ta\099tic"', '"Pure.raw_tactic"'):
             proof = 'by (' + name + r' \<open>all_tac\<close>)'
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "forbidden"):
-                normalize_sketch(proof)
+                normalize_proof(proof)
         for name in ('quick_and_dirty', '"quick_and_dirty"', 'smt_oracle', 'SMT.smt_oracle'):
             proof = 'proof -\n supply [[' + name + ' = true]]\n show True by simp\nqed'
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "forbidden"):
-                normalize_sketch(proof)
+                normalize_proof(proof)
 
     def test_safe_quoted_methods_and_mathematical_text_remain_valid(self):
         for proof in ('by "simp"', 'by ("simp" only: TrueI)',
                       'proof -\n have "Local.tactic = Local.tactic" by simp\n show True by simp\nqed',
                       'proof -\n have "tactic = tactic" by simp\n show True by simp\nqed',
                       r'proof - show \<open>True\<close> by simp qed'):
-            self.assertEqual(proof, normalize_sketch(proof))
+            self.assertEqual(proof, normalize_proof(proof))
 
     def test_unsafe_sketch_is_rejected_before_any_native_build(self):
         native = NativeSearch(DspConfig())

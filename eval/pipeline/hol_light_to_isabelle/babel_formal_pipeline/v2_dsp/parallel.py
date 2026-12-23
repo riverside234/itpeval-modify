@@ -13,10 +13,12 @@ import time
 
 from ..common import repo_path
 from .runtime import CANCEL_EVENT, DspConfig, OwnedProcess, RUNTIME_DIR
-from .native_search import NativeSearch, NativeFailure, resolve_imports, build_diagnostics, build_error
+from .native_search import NativeSearch, NativeFailure, build_diagnostics, build_error
 from .acceptance import PreparedNative
 
 MAX_WORKERS = 60
+# Datasets whose jobs start from a heap of the target's exact original imports.
+IMPORT_HEAP_SOURCES = {"hol-most-match", "hundred-theorems"}
 
 
 def available_cpus():
@@ -77,7 +79,7 @@ def plan_parallel(config, *, workers=1, threads_per_worker=None, memory_per_work
     dep_threads = min(dependency_threads or 8, cpus)
     if memory is not None:
         dep_threads = min(dep_threads, max(1, int(memory // 1024**3)))
-    dep_jobs = min(dependency_jobs or 4, MAX_WORKERS, max(1, cpus // dep_threads))
+    dep_jobs = min(dependency_jobs or 8, MAX_WORKERS, max(1, cpus // dep_threads))
     if memory is not None:
         reserve = max(float(memory_per_worker_gb), float(dep_threads)) * 1024**3
         if memory < reserve:
@@ -91,8 +93,8 @@ def add_parallel_arguments(parser, *, worker_help="Native verification workers, 
     parser.add_argument("--workers", type=int, default=1, help=worker_help)
     parser.add_argument("--threads-per-worker", type=int, help="Default 1 with parallel jobs; otherwise config.threads")
     parser.add_argument("--memory-per-worker-gb", type=float, default=4.0, help="Admission budget per native job, not a hard OS memory limit")
-    parser.add_argument("--dependency-jobs", type=int, help="Concurrent dependency sessions (default up to 4; CPU/memory limited)")
-    parser.add_argument("--dependency-threads", type=int, help="Threads per dependency session (default up to 8; independent of theorem workers)")
+    parser.add_argument("--dependency-jobs", type=int, help="Concurrent library builds (default up to 8; CPU/memory limited)")
+    parser.add_argument("--dependency-threads", type=int, help="Threads per library build (default up to 8; independent of theorem workers)")
 
 
 def parallel_options(args):
@@ -152,21 +154,8 @@ def completed_jobs(function, items, *, workers, on_wait=None):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
-def prepare_dependencies(config, records, plan, *, directory=None):
-    """Build each owning session once before concurrent jobs can update its heap.
-
-    These are dependency sessions, NOT the parent of the proof state. Individual
-    jobs still import only the original theory dependencies from the HOL parent.
-    """
-    sessions = set(config.session_dependencies)
-    for record in records:
-        from ..theory_context import validate_context
-        context = validate_context(record)
-        _, resolution = resolve_imports(context.prefix, config, theory_name=context.theory_name)
-        sessions.update(resolution["session_dependencies"])
-    sessions.discard(config.base_session)
-    if not sessions:
-        return {"ok": True, "sessions": []}
+def build_sessions(config, sessions, plan, *, directory=None):
+    """Build distribution sessions with the library limits."""
     if directory is None:
         base = repo_path(RUNTIME_DIR) / "dependency_builds"
         base.mkdir(parents=True, exist_ok=True)
@@ -182,9 +171,15 @@ def prepare_dependencies(config, records, plan, *, directory=None):
     print(f"DEPENDENCIES: jobs={plan.dependency_jobs}, threads/session={plan.dependency_threads}; "
           "Isabelle will reuse current heaps. Log: " + str(directory / "build.log"), flush=True)
     started = time.monotonic()
-    code = OwnedProcess(command, directory=directory, env=config.environment(),
+    process = OwnedProcess(command, directory=directory, env=config.environment(),
         log_path=directory / "build.log", timeout_s=config.dependency_timeout_s,
-        deadline=time.monotonic() + config.dependency_timeout_s).run()
+        deadline=started + config.dependency_timeout_s)
+    try:
+        code = process.run()
+    except (TimeoutError, OSError) as exc:
+        diagnostics = build_diagnostics(directory, getattr(getattr(process, "process", None), "returncode", None))
+        raise NativeFailure("import_error", build_error(f"dependency build stopped. {exc}", diagnostics),
+                            details=diagnostics) from exc
     diagnostics = build_diagnostics(directory, code)
     if code:
         raise NativeFailure("import_error", build_error("dependency build failed", diagnostics), details=diagnostics)
@@ -193,13 +188,27 @@ def prepare_dependencies(config, records, plan, *, directory=None):
             "duration_seconds": round(time.monotonic() - started, 3), **diagnostics}
 
 
+def prepare_adapter(config, backend, plan, *, directory=None):
+    """Compile the native adapter. The first run of an installation also builds HOL."""
+    if not backend.get("session_heaps_sha256"):
+        # HOL needs the library limits, which are longer than one target's limit.
+        build_sessions(config, {config.base_session}, plan, directory=directory)
+    return NativeSearch(config).infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+
+
+def needs_import_heaps(records):
+    return any(row.get("source") in IMPORT_HEAP_SOURCES for row in records)
+
+
 def prepare_batch(config, records, plan):
+    """Build what the jobs share. The import heaps compile the needed library
+    theories from source, so no complete library session has to be built."""
     config = replace(config, threads=plan.threads_per_worker)
     backend = config.metadata()  # Validate release/settings before any build.
-    prepare_dependencies(config, records, plan)
-    parent = NativeSearch(config).infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+    # The adapter compiles in seconds. Report a broken one before a long library build.
+    parent = prepare_adapter(config, backend, plan)
     imports = None
-    if any(row.get("source") in {"hol-most-match", "hundred-theorems"} for row in records):
+    if needs_import_heaps(records):
         from .import_cache import prepare_import_parents
         imports, _ = prepare_import_parents(config, records, plan, parent)
     return config, backend, lambda cfg: PreparedNative(cfg, parent, import_parents=imports)

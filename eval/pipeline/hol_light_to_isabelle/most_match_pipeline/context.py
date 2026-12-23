@@ -73,8 +73,8 @@ def isabelle_snippets(prefix, *, top_level_only=False, active_only=False):
                 len(words) < 2 or words[1].kind != "word" or
                 words[1].text in {"assumes", "fixes", "shows", "obtains", "includes"}):
             continue  # An unnamed proposition is not a reusable fact named "open".
-        if active_only and len(words) > 1 and words[1].text == "(":
-            explicit_in.add(token.start)
+        if active_only and [word.text for word in words[1:3]] == ["(", "in"]:
+            explicit_in.add(token.start)  # Other parentheses hold a mode, such as (input).
         name_token = words[1].text if len(words) > 1 else token.text
         name_match = IDENTIFIER.search(name_token)
         name = name_match[0] if name_match else token.text

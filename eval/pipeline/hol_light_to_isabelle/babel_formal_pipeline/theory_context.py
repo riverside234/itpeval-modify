@@ -27,7 +27,8 @@ FORBIDDEN = {
 }
 
 
-def normalize_body(proof: str, *, allow_hammer: bool = False, allow_fact_prefix: bool = False) -> str:
+def normalize_body(proof: str, *, allow_hammer: bool = False) -> str:
+    """Refuse admissions and new declarations. Isabelle judges the proof itself."""
     body = normalize_visible_content(proof)
     items = tokens(body)
     words = [item.text for item in items if item.kind == "word"]
@@ -37,12 +38,8 @@ def normalize_body(proof: str, *, allow_hammer: bool = False, allow_fact_prefix:
     bad = set(words) & banned
     if bad:
         raise ValueError("proof contains admission or forbidden command: " + ", ".join(sorted(bad)))
-    starters = {"by", "proof", "using", "unfolding"} if allow_fact_prefix else {"by", "proof"}
-    if not items or items[0].text not in starters:
-        expected = "by, proof, using or unfolding" if allow_fact_prefix else "by or proof"
-        raise ValueError("proof body must start with " + expected)
-    if items[0].text == "proof" and items[-1].text != "qed":
-        raise ValueError("structured proof must end with qed")
+    if not items:
+        raise ValueError("proof body is empty")
     return body
 
 

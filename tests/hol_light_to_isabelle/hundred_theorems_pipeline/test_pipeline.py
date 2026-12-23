@@ -47,11 +47,30 @@ class DataTests(unittest.TestCase):
         self.assertEqual(58, len(self.rows))
         self.assertFalse([row for row in self.rows if row["error"]])
         self.assertEqual(99, self.report["candidate_count"])
-        self.assertEqual(99, len(self.records))
+        self.assertEqual(157, len(self.records))
         self.assertFalse([row for row in self.report["file_groups"] if row["issues"]])
         self.assertEqual(len(self.records), len({shared_common.key(row) for row in self.records}))
         self.assertTrue(all(row["source"] == SOURCE for row in self.records))
         self.assertTrue(all(not row["semantic_alignment_verified"] for row in self.records))
+
+    def test_reviewed_manifest_renames_and_removes_automatic_pairs(self):
+        targets = manifest.load_targets()
+        records = {(row["topic"], row["target_key"]): row for row in self.records}
+        for target in targets:
+            identity = target.topic, target.target_key
+            if target.status == "rejected":
+                self.assertNotIn(identity, records)
+            else:
+                self.assertEqual("renamed_match", target.status)
+                self.assertEqual(target.hol_light_target_name, records[identity]["hol_light_target_name"])
+        rejected = [target.target_key for target in targets if target.status == "rejected"]
+        self.assertEqual({"poly_diff", "poly_zero", "permutes_swap"}, set(rejected))
+        pairs = [("POLY_ZERO", "poly_zero", "unique_match"), ("POLY_ADD", "poly_add", "unique_match")]
+        topic = "089_the_factor_and_remainder_theorems"
+        keys = {target.target_key for target in manifest.targets_for_topic(topic, pairs)}
+        self.assertIn("poly_add", keys)
+        self.assertNotIn("poly_zero", keys)
+        self.assertFalse(manifest.targets_for_topic(topic, pairs, verified_only=True))
 
     def test_all_references_are_masked_and_named_declarations_retained(self):
         for tid, _ in aligned_data.list_topics():
@@ -65,6 +84,7 @@ class DataTests(unittest.TestCase):
                                   if t.kind == "word"} & {"by","proof","apply","oops"})
                 self.assertFalse([t for t in hol_tokens(topic.hol_light_stmt_content)
                                   if t.kind == "word" and t.text == "prove"])
+                self.assertNotIn("\\nlet V2_MASKED_HELPER_", topic.hol_light_stmt_content)
         for record in self.records:
             self.assertEqual("sorry", record["isabelle_theory_template"][slice(*record["isabelle_target_proof_span"])])
             self.assertNotIn("isabelle_proof", record)
@@ -120,12 +140,12 @@ class DataTests(unittest.TestCase):
 
     def test_all_polynomial_candidates_keep_setup_and_have_new_mask_version(self):
         rows = [r for r in self.records if r['topic'] == '089_the_factor_and_remainder_theorems']
-        self.assertEqual(15, len(rows))
+        self.assertEqual(29, len(rows))
         for record in rows:
             prefix = record['isabelle_context_before_target']
             self.assertIn('setup_lifting type_definition_poly', prefix)
             self.assertLess(prefix.index('setup_lifting'), prefix.index('lift_definition zero_poly'))
-            self.assertEqual('hundred_theorems_repair_p2', record['metadata']['proof_masking_version'])
+            self.assertEqual('hundred_theorems_repair_p3', record['metadata']['proof_masking_version'])
             validate_context(record)
 
     def test_local_proofs_do_not_become_exported_theorems(self):
@@ -217,7 +237,8 @@ class StageTests(unittest.TestCase):
         input_path = self.root/"sketches.jsonl"
         write_jsonl(input_path,[sketch])
         with patch(B+".v2_dsp.prove.prepare_batch",
-                return_value=(CONFIG, BACKEND, FakeNative)) as prepare:
+                return_value=(CONFIG, BACKEND, FakeNative)) as prepare, patch(
+                B+".v2_dsp.parallel.available_memory_bytes", return_value=64 * 1024**3):
             results = prove_sketches(
                 config=CONFIG,input_path=input_path,output_path=self.root/"verified.jsonl",
                 prove_output=self.root/"prove.jsonl")
@@ -270,11 +291,11 @@ class StageTests(unittest.TestCase):
             [sys.executable,"-B","-m",H+".extract_hol_light",
              "--all-topics","--all-targets","--output",str(output)],
             capture_output=True,text=True,check=True,timeout=60)
-        self.assertIn("Wrote 99",completed.stdout)
-        self.assertEqual(99,len(read_jsonl(output)))
+        self.assertIn("Wrote 157",completed.stdout)
+        self.assertEqual(157,len(read_jsonl(output)))
         report = json.loads(Path(str(output)+".coverage.json").read_text(encoding="utf-8"))
         self.assertEqual(58,report["selected_file_groups"])
-        self.assertEqual(99,report["record_count"])
+        self.assertEqual(157,report["record_count"])
         self.assertFalse([row for row in report["file_groups"] if row["issues"]])
 
 

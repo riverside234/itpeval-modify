@@ -37,7 +37,9 @@ def targets_for_topic(topic: str, pairs: list[tuple[str,str,str]], *,
         return [target for target in manual if target.status == "verified" and target.semantic_alignment_verified]
     result = {target.target_key:target for target in candidate_targets(topic,pairs)}
     result.update({target.target_key:target for target in manual})
-    return sorted(result.values(), key=lambda target:target.target_key)
+    # A rejected entry removes the automatic pair with the same target.
+    return sorted((target for target in result.values() if target.status != "rejected"),
+                  key=lambda target:target.target_key)
 
 
 def main() -> None:

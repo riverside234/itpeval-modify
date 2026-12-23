@@ -77,9 +77,11 @@ def _usage(response: Any) -> dict:
         reasoning = _field(_field(source,detail) or {},"reasoning_tokens")
         if isinstance(reasoning,int) and not isinstance(reasoning,bool):
             result["reasoning_tokens"] = reasoning
-    cached = _field(_field(source,"input_tokens_details") or _field(source,"prompt_tokens_details") or {},"cached_tokens")
-    if isinstance(cached,int):
-        result["cached_tokens"] = cached
+    details = _field(source,"input_tokens_details") or _field(source,"prompt_tokens_details") or {}
+    for name in ("cached_tokens","cache_write_tokens"):
+        value = _field(details,name)
+        if isinstance(value,int) and not isinstance(value,bool):
+            result[name] = value
     return result
 
 

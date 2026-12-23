@@ -7,7 +7,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.isabelle_syntax i
 )
 
 
-MASKING_VERSION = "hundred_theorems_repair_p2"
+MASKING_VERSION = "hundred_theorems_repair_p3"
 
 
 def mask_isabelle_reference(content: str) -> str:

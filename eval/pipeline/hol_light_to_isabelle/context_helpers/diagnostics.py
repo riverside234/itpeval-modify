@@ -1,6 +1,9 @@
 """Capture concise failure evidence alongside each evaluation outcome."""
 
+from pathlib import Path
 import re
+
+from ..babel_formal_pipeline.common import repo_path
 
 DIAGNOSTIC_CHARS = 240
 
@@ -10,14 +13,32 @@ def diagnostic_excerpt(message):
     if not lines:
         return ""
     # Isabelle builds put the actionable compiler error after the wrapper error.
-    line = next((line[4:] for line in lines if line.startswith("*** ")
-                 and not line.startswith(("*** At command", "*** The error(s) above", "*** Unfinished session"))),
-                lines[0])
+    errors = [line[4:] for line in lines if line.startswith("*** ")
+              and not line.startswith(("*** At command", "*** The error(s) above", "*** Unfinished session"))]
+    line = errors[0] if errors else lines[0]
+    if len(errors) > 1 and (line.endswith(":") or line.startswith("ML error (")):
+        # The first line gives the position and the next one the error itself.
+        line = line.removesuffix(":") + ". " + errors[1]
     line = re.sub(r"^(?:(?:NativeFailure|InferenceError|TimeoutError|ValueError|RuntimeError): )+", "", line)
-    line = re.sub(r'(?<=Cannot load theory file ")[^"]+',
-                  lambda match: match[0].replace("\\", "/").rsplit("/", 1)[-1], line)
+    # Keep the file name of an absolute path.
+    line = re.sub(r'(?<=")(?:[A-Za-z]:)?[\\/][^"]*[\\/](?=[^"\\/]+")', "", line)
     text = " ".join(line.split()).removesuffix(":").removesuffix("; isolated job aborted")
     return text if len(text) <= DIAGNOSTIC_CHARS else text[:DIAGNOSTIC_CHARS - 3].rstrip() + "..."
+
+
+def stop_reason(exc):
+    """Explain a stopped run in one line and name the Isabelle log if one exists."""
+    message = str(exc)
+    reason = diagnostic_excerpt(message)
+    first = message.partition("\n")[0].partition(" (exit status")[0].strip()
+    if "\n*** " in message and first and first != reason:
+        reason = f"{first}. {reason}"
+    log = getattr(exc, "details", {}).get("build_log_path")
+    if log:
+        root = repo_path(".")
+        log = Path(log).relative_to(root).as_posix() if Path(log).is_relative_to(root) else log
+        reason = f"{reason.rstrip('.')}. Build log {log}"
+    return f"{type(exc).__name__}. {reason}"
 
 
 def failure_detail(result, selection, obligation):

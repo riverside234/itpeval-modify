@@ -7,10 +7,11 @@ from collections import Counter
 from dataclasses import replace
 import json
 from pathlib import Path
+import sys
 import time
 
 from ..babel_formal_pipeline.isabelle_syntax import tokens as isabelle_tokens
-from ..babel_formal_pipeline.preflight_storage import write_json
+from ..babel_formal_pipeline.preflight_storage import excerpt, write_json
 from ..babel_formal_pipeline.theory_context import validate_context
 from ..babel_formal_pipeline.v2_dsp.checker import Checker
 from ..babel_formal_pipeline.v2_dsp.export_dsp import export_record
@@ -18,7 +19,7 @@ from ..babel_formal_pipeline.v2_dsp.generate_sketch import generate_sketches, va
 from ..babel_formal_pipeline.v2_dsp.input_contract import (
     clean_record, envelope, load_inputs, proof_completion_summary, validate_artifacts,
 )
-from ..babel_formal_pipeline.v2_dsp.native_search import NativeFailure, inherits_core_set
+from ..babel_formal_pipeline.v2_dsp.native_search import NativeFailure, inherited_by_main, inherited_message
 from ..babel_formal_pipeline.v2_dsp.parallel import (
     add_parallel_arguments, completed_jobs, parallel_options, plan_parallel, prepare_batch,
 )
@@ -36,10 +37,20 @@ from eval.pipeline.proof_transfer.llm import resolve_model_config
 from .context import arm_record, baseline_view, prepare_selection, selection_change
 from .contracts import ARMS, HELPER_MODES, ContextConfig, MODE, NATIVE_ARMS, SelectionFailure, VERSION, context_arm
 from .datasets import DATASETS, dataset_for
-from .diagnostics import failure_detail
+from .diagnostics import failure_detail, stop_reason
 from .overlap import generate_and_prove
 from .prompts import BUNDLE_FIELD
 from .source_loads import LoadCatalog
+
+
+class SetupFailure(RuntimeError):
+    """The shared Isabelle setup failed, so no target can be evaluated."""
+
+    def __init__(self, exc):
+        super().__init__(f"Isabelle setup failed before any Sketch request. {exc}")
+        self.category = getattr(exc, "category", "toolchain_error")
+        self.details = getattr(exc, "details", {})
+
 
 def prepare_records(records, config, *, arm, dataset_root):
     mode = arm.split("-", 1)[0]
@@ -67,7 +78,8 @@ def prepare_records(records, config, *, arm, dataset_root):
 
 
 def mark_failure(report, category, exc):
-    report.update(status="failed", failure_category=category, error=str(exc)[:2000])
+    # Isabelle prints the cause at the end of a long build log.
+    report.update(status="failed", failure_category=category, error=excerpt(str(exc), 4000))
 
 
 def check_native(prepared, *, arm, config, plan, output, sample_cache=None):
@@ -76,8 +88,9 @@ def check_native(prepared, *, arm, config, plan, output, sample_cache=None):
     for i, (row, report, _) in enumerate(prepared):
         if report["status"] == "failed":
             continue
-        if inherits_core_set(config, validate_context(row).theory_name):
-            mark_failure(report, "unavailable_context", "Core Set is already inherited by the HOL parent")
+        theory = validate_context(row).theory_name
+        if inherited_by_main(theory):
+            mark_failure(report, "unavailable_context", inherited_message(theory))
         else:
             valid.append(i)
     if not valid:
@@ -86,9 +99,7 @@ def check_native(prepared, *, arm, config, plan, output, sample_cache=None):
     try:
         runtime, backend, factory = prepare_batch(config, [prepared[i][0] for i in valid], plan)
     except Exception as exc:
-        for i in valid:
-            mark_failure(prepared[i][1], getattr(exc, "category", "toolchain_error"), exc)
-        return None, round(time.monotonic() - started, 3)
+        raise SetupFailure(exc) from exc
     setup_s = round(time.monotonic() - started, 3)
     checker = Checker(runtime, native_factory=factory, results_dir=str(output))
     backend_sha = backend["backend_fingerprint"]
@@ -192,6 +203,7 @@ def save_outcomes(output, results, reports, *, arm, settings_sha, sample_cache=N
             "failure_category": result.get("failure_category"),
             "failed_phase": obligation.get("mode") or result.get("failure_category"),
             "input_tokens": usage.get("input_tokens", usage.get("prompt_tokens")),
+            "cached_tokens": usage.get("cached_tokens"),
             "output_tokens": usage.get("output_tokens", usage.get("completion_tokens")),
             "prompt_chars": report.get("prompt_chars"), "context_check_s": report.get("context_check_s"),
             "sketch_s": result.get("sketch_duration_seconds"), "verify_s": result.get("verify_duration_seconds"),
@@ -277,6 +289,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
     if any(row.get("pipeline") or row.get("metadata", {}).get("context_experiment")
            or has_dependency_context(row) or BUNDLE_FIELD in row for row in records):
         raise ValueError("provide original extraction records")
+    parallel = parallel or {}
     mode = arm.split("-", 1)[0]
     if arm not in ARMS or arm != context_arm(native=arm in NATIVE_ARMS, cross_file=helper_config.cross_file, mode=mode):
         raise ValueError("experiment arm must match its mode, cross-file and native fact settings")
@@ -424,6 +437,9 @@ def main():
             llm=llm, completion=completion,
             parallel=parallel_options(args), resume=not args.no_resume, sketch_concurrency=args.sketch_concurrency,
             proof_completion=args.proof_completion)
+    except SetupFailure as exc:
+        print(stop_reason(exc), file=sys.stderr, flush=True)
+        raise SystemExit(1) from exc
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(summary, indent=2))

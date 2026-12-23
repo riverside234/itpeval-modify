@@ -7,6 +7,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import che
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import proof_completion_summary
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
+from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import BUNDLE_FIELD
 
 
 class CompletionTests(unittest.TestCase):
@@ -41,6 +42,16 @@ class CompletionTests(unittest.TestCase):
 
     def check(self):
         return self.checker.check(self.record, proof_completion=self.completion, backend_metadata={"fixture": True})
+
+    def test_helper_with_a_long_proof_keeps_its_statement(self):
+        helpers = [{"name": "LONG_FACT", "statement": "P", "proof": "A_TAC THEN " * 900 + "B_TAC", "references": {}},
+                   {"name": "SHORT_FACT", "statement": "Q", "proof": "C_TAC", "references": {}}]
+        record = {**self.record, BUNDLE_FIELD: {"helpers": helpers}}
+        prompt = proof_completion.build_prompt(record, "", {}, site=self.first).user_prompt
+        quote = chr(96)
+        self.assertIn(f"let LONG_FACT = {quote}P{quote};;", prompt)
+        self.assertNotIn("A_TAC", prompt)
+        self.assertIn("C_TAC", prompt)
 
     def test_local_patch_retained_when_another_have_times_out(self):
         self.native.request.side_effect = [self.initial, self.later, self.closed]

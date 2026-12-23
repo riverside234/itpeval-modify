@@ -6,6 +6,13 @@ Native defaults and supplied configs use `hammer_timeout_s=60`,
 is therefore 40 seconds per gap. Explicit settings in a lab `.local.json` take
 precedence over runtime defaults.
 
+`hammer_timeout_s` is the search time that Sledgehammer gets. After the search
+it replays the found proofs in up to three groups, each limited by
+`preplay_timeout_s`. The checker therefore stops a Sledgehammer call after
+`hammer_timeout_s + 3 * preplay_timeout_s`, which is 120 seconds by default.
+An earlier stop would discard proofs that were already found. Heuristics leave
+this much time for the call within `target_timeout_s`.
+
 Checker p15 caps optional heuristics at twice the step timeout per gap, reserving
 the remaining search for native Sledgehammer. Reports distinguish its actual
 first subgoal from discarded heuristic states. Most-match now retrieves bounded
@@ -57,6 +64,11 @@ the successful replacement. See the [most-match failure review and focused retry
 store the same completed result. `--skip-prove` and `--replay-only` are removed.
 Use `--skip-sketch` to check a saved Sketch without model calls.
 
+Isabelle judges the form of every Sketch, so a malformed one fails there with
+Isabelle's own message. The Python code only runs a small safety guard first. It
+refuses an empty answer, `sorry`, `oops`, new axioms or declarations, and embedded
+ML code, because those could make a proof pass without proving anything.
+
 Earlier masked helpers are admitted background. The selected theorem and its
 new intermediate claims must be proved with `quick_and_dirty` and `smt_oracle`
 disabled. Context guards reject direct self-import, inherited target theories,
@@ -83,8 +95,8 @@ source command, checked prefix, subgoals, and local facts when available.
 The model gets one local attempt for each distinct timed-out obligation.
 If Isabelle rejects that fragment, Feedback Repair sends the rejected code,
 the diagnostic, and any available command, goals, assumptions and chained
-facts to the same model once. A fragment rejected by the syntax validator
-gets its validator error instead. The retry replaces the entire fragment
+facts to the same model once. A fragment that the safety guard refuses
+gets the guard's error instead. The retry replaces the entire fragment
 at the original boundary. The inner failure state is diagnostic only.
 API failures, worker failures and errors outside the patch skip this retry.
 
@@ -142,9 +154,18 @@ being evaluated. The configuration qualifies only original theory basenames:
 | Boolean_Algebras | HOL.Boolean_Algebras |
 | Angles | Triangle.Angles |
 | Square_Matrix | Cayley_Hamilton.Square_Matrix |
+| Old_Datatype | HOL-Library.Old_Datatype |
+| Nat_Bijection | HOL-Library.Nat_Bijection |
+| Gauss | HOL-Number_Theory.Gauss |
+| Complex_Transcendental | HOL-Analysis.Complex_Transcendental |
+| Summation_Tests | HOL-Analysis.Summation_Tests |
+| Liouville_Numbers_Misc | Liouville_Numbers.Liouville_Numbers_Misc |
+| Sigma | Perfect-Number-Thm.Sigma |
+| MoreGraph | Koenigsberg_Friendship.MoreGraph |
 
 Hundred Theorems also requires the AFP sessions `Triangle`, `Cayley_Hamilton`,
-and `Pratt_Certificate` (31 extracted contexts in total). Install the **full AFP
+`Pratt_Certificate`, `Liouville_Numbers`, `Perfect-Number-Thm` and
+`Koenigsberg_Friendship` (42 extracted contexts in total). Install the **full AFP
 source archive for Isabelle2026** using the supplied Python 3.10 script:
 
 ```bash
@@ -171,11 +192,11 @@ are changed. The dated release avoids silently switching to a future AFP version
 The **24 core Set contexts** receive status `unavailable_context` (displayed as
 **unavailable context**) because HOL already inherits their original theory.
 Preflight lists them separately and does not launch a native job for them.
-They remain in the 262-candidate denominator and are never counted as passes.
-The 31 AFP-dependent contexts receive normal native checks after installation;
+They remain in the 320-candidate denominator and are never counted as passes.
+The 42 AFP-dependent contexts receive normal native checks after installation;
 missing AFP is still a dependency error, not a core Set unavailability marker.
 
-## One consolidated preflight: all 262 contexts
+## One consolidated preflight: all 320 contexts
 
 After activating the main environment and preparing Isabelle/AFP:
 
@@ -189,22 +210,22 @@ python -m "${PIPE}.lab_preflight" \
   --config "$CFG" \
   --dataset both \
   --all-targets \
-  --expected-contexts 262
+  --expected-contexts 320
 ```
 
 Use the actual repository-local AFP root. Omit `--afp-root` if it is already in
 `session_roots`. Without AFP, you can still run the command without that option;
-its 31 dependent contexts will report missing dependencies. A supplied nonexistent
+its 42 dependent contexts will report missing dependencies. A supplied nonexistent
 root is a setup error and blocks native execution.
 
-The full run has **292 checks**: selection, metadata, infrastructure, the repaired
-ML fixture, 23 proof/search controls, three fixed real-theorem proofs, and all
-**163 Babel + 99 Hundred contexts**. No LLM calls are made. These checks establish
+The full run has **351 checks**: selection, metadata, infrastructure, import heaps, the
+repaired ML fixture, 23 proof/search controls, three fixed real-theorem proofs, and all
+**163 Babel + 157 Hundred contexts**. No LLM calls are made. These checks establish
 context and backend readiness, not successful proofs of every dataset theorem.
 
-`--expected-contexts 262` detects accidentally restricted or changed input scope.
+`--expected-contexts 320` detects accidentally restricted or changed input scope.
 Add `--plan-only` to inspect the full selection without Isabelle or output writes.
-Omitting `--all-targets` selects 32 representative contexts across 29 topics.
+Omitting `--all-targets` selects 43 representative contexts across 40 topics.
 
 Each invocation writes a new directory under
 `eval/preflight_results/isabelle2026/<UTC-timestamp>-<run-id>/`, including:
@@ -223,9 +244,9 @@ Exit status is 0 when backend controls and available dataset checks pass, 1 for
 failures or an entirely unavailable selection, or 130 for interruption.
 `contexts_ok` covers available dataset checks. `full_context_coverage` stays false
 when any context is unavailable/blocked or unreported; a green readiness result
-never means all 262 contexts passed. `context_counts` reports selected, reported,
+never means all 320 contexts passed. `context_counts` reports selected, reported,
 passed, failed, blocked and unavailable counts separately. The full run retains
-292 report entries, with 24 marked unavailable and 238 normal context checks.
+351 report entries, with 24 marked unavailable and 296 normal context checks.
 
 ```bash
 git add eval/preflight_results/isabelle2026/<run-id>
@@ -244,7 +265,7 @@ whose basenames recur later. The selected target and inherited-theory guards rem
 including the Bertrand ML calculation. Generated proof steps retain the separate
 10-second `step_timeout_s`. Both are bounded by `target_timeout_s`.
 
-Hundred extraction now uses `hundred_theorems_repair_p2`, preserving `setup_lifting`
+Hundred extraction now uses `hundred_theorems_repair_p3`, preserving `setup_lifting`
 after masked typedef proofs. Run the full preflight command above **without
 `--input`** to use freshly extracted contexts. For experiments reading old Polynomial
 JSONL, re-extract those records and regenerate their dependent Draft/Sketch files;
@@ -276,8 +297,11 @@ execution on the Linux lab installation.
 The native runner, standalone Prove stage and lab preflight accept `--workers`
 (1–60), `--threads-per-worker` (defaults to 1 with parallel workers) and
 `--memory-per-worker-gb` (default 4). CPU affinity and available memory cap the
-effective worker count. Dependencies and the native parent are prepared before
-parallel jobs; every target/sample gets its own directory, session and process
+effective worker count. The native adapter is compiled first, and then one heap for
+each set of original imports. Up to eight heaps build at the same time, with eight
+threads each (`--dependency-jobs`, `--dependency-threads`). Complete library sessions
+such as HOL-Analysis are not built, because no worker loads them. Every
+target/sample gets its own directory, session and process
 group. Shared reports/results are written by the coordinator only.
 
 `--dataset most-match` selects the separate new dataset in the shared lab

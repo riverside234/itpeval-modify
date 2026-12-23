@@ -13,7 +13,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import (
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.prompt import normalize_visible_content
 from .input_contract import (MODES, envelope, clean_record, input_metadata, load_inputs,
-                             validate_artifacts, normalize_sketch, SKETCH_VALIDATOR_VERSION, draft_provenance,
+                             validate_artifacts, normalize_proof, SKETCH_VALIDATOR_VERSION, draft_provenance,
                              output_path as pisa_output_path)
 from .direct_sketch_prompt import build_direct_sketch_prompt, DIRECT_PROMPT_VERSION
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp_pisa.export_dsp import DEFAULT_OUTPUT as DEFAULT_INPUT
@@ -133,11 +133,11 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
                     system_prompt=prompt.system_prompt, user_prompt=prompt.user_prompt,
                     config=config)
                 result["sketch_response"] = getattr(response, "metadata", {})
-                # Preserve final visible output even when syntax validation fails.
+                # Preserve final visible output even when the guard refuses it.
                 # Thinking is removed before saving; prompts are never stored here.
                 result["sketch_response_content"] = visible_text(response)
                 body = normalize_visible_content(result["sketch_response_content"])
-                result["isabelle_sketch"] = normalize_sketch(body)
+                result["isabelle_sketch"] = normalize_proof(body, allow_hammer=True)
                 result["sketch_error"], result["failure_category"] = None, None
             except Exception as exc:
                 if not continue_on_error:

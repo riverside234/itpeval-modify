@@ -17,11 +17,49 @@ Hundred Theorems, omit `--config` to use `v2_dsp_2026.local.json` if present, or
 the corresponding example config. Use your AFP-enabled configuration for
 targets that import AFP theories. Most-match defaults to the config shown above.
 
-The runner samples 50 distinct extracted targets by default. Omit `--seed`
+The runner samples 50 distinct targets by default. Omit `--seed`
 to generate one. The sample and seed are saved before the context check.
 Repeat the command with the same dataset, count, and seed to reuse that
 sample and resume compatible Sketches and completed checks. Use a distinct
 seed for another concurrent evaluation of the same dataset.
+
+`--count` can be at most the number of targets that Isabelle can check.
+
+| Dataset | Largest `--count` |
+|---|---:|
+| `babel-formal` | 163 |
+| `hundred-theorems` | 133 |
+| `most-match` | 353 |
+
+A target needs the same theorem in the HOL Light file and in its paired
+Isabelle file. Targets from Isabelle's own `Main` are left out because their
+original proofs are always loaded. This affects the 24 `Set` pairs of
+[Hundred Theorems](../pipeline/hol_light_to_isabelle/hundred_theorems_pipeline/README.md#inputs-and-alignment).
+
+## Build on the lab
+
+Compiling the Isabelle libraries takes most of the setup time, so run the full
+build on the lab computer. This command compiles the native adapter, builds one
+heap for each set of original imports, runs the proof controls, and opens all
+157 contexts. It sends no model requests.
+
+~~~bash
+python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
+  --expected-root "$PWD" --dataset hundred-theorems --all-targets \
+  --config eval/configs/hol_light_to_isabelle/v2_dsp_2026.local.json \
+  --workers 60 --expected-contexts 157
+~~~
+
+Sampled runs with the same config reuse these heaps. A change to the Python code
+keeps them. A change to the Isabelle sources in the adapter's `native/` folder,
+to the session roots, or to `--dependency-threads` rebuilds them once. Commit the
+compact report under `eval/preflight_results/isabelle2026/` to share the outcome.
+The 24 `Set` contexts appear there as unavailable.
+
+No other computer needs a build. The unit tests and `--inspect-only` run
+without Isabelle.
+
+## Schedule and reports
 
 After the shared context checks, Isabelle can start each proof as soon as
 its sketch is saved. Work still in progress holds one slot per theorem,
@@ -40,6 +78,10 @@ report has a `-staged` suffix. Add `--no-resume` when timing a fresh run on
 the same sampled cohort. It regenerates the sketches and replaces that
 cohort's proof results. vLLM profiles use the staged schedule with
 `--sketch-concurrency 1`.
+
+If the shared Isabelle setup fails, the run stops before the first model
+request. The failure report then gives the cause and the build log, and the
+command exits with status 1.
 
 Add `--inspect-only` to sample targets and assemble their Mode B prompts
 offline. Use the same seed for the live run. See
@@ -92,8 +134,8 @@ python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50 --proof-completi
   A local **Sketch** profile needs `--sketch-concurrency 1` and uses staged
   scheduling.
 
-Each timed-out block gets a local attempt. A validator or Isabelle rejection
-allows one Feedback Repair with the rejected code and diagnostic. Checked
+Each timed-out block gets a local attempt. A rejection by Isabelle or the
+safety guard allows one Feedback Repair with the rejected code and diagnostic. Checked
 local progress is preserved across subsequent gaps. A full proof attempt
 remains available. All attempts, queueing and checks share
 `proof_completion_timeout_s` (300 seconds by default). If many simultaneous
@@ -105,14 +147,17 @@ to skip feedback. See [native settings](../pipeline/hol_light_to_isabelle/babel_
 
 Samples with the same dataset and seed now use prefixes of a fixed
 permutation. A larger run starts with the largest compatible saved cohort,
-including a legacy `sample.json`. Existing sample manifests remain frozen.
+including a legacy `sample.json`. A cohort drawn from a different number of
+targets does not count as compatible. A saved sample keeps its targets, and
+their records follow the current extraction. The run stops with a message if
+a saved target is no longer extracted.
 Different counts, seeds and datasets have separate directories. Keep the
 lab's original `eval/results/` files. Markdown reports alone cannot restore
 Sketches or checked proofs.
 
 - The runner first looks for the matching baseline Sketch. It checks the
   input, theorem, prompt version and contents, model profile, sample index
-  and validator version. A validator-rejected answer counts as a completed
+  and guard version. An answer that the guard refused counts as a completed
   generation. A request without a visible answer can be retried.
 - A first comparison checks the same Sketches with completion enabled so
   Isabelle can capture the failed proof state. Native-only verdicts cannot
@@ -134,8 +179,9 @@ Sketches or checked proofs.
 - The summary and failure report live under `eval-res/` and `eval-res/failure/`
   with the same suffix. The paired result uses only identical Sketches with
   matching native settings from the same count and seed. Native passes
-  within the completion run are counted separately. The usage table excludes
-  cached calls. The failure report distinguishes the unresolved command,
+  within the completion run are counted separately. The usage table covers
+  the new requests only. Its cache column counts the input tokens that the
+  provider read from its prompt cache. The failure report distinguishes the unresolved command,
   original timeout and each repair attempt. Only full theorem closure
   contributes to the verification rate.
 

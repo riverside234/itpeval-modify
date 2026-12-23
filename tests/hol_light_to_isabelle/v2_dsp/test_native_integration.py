@@ -181,7 +181,7 @@ class NativeIntegrationTests(unittest.TestCase):
     obtain B where b: "finite B" "F \<subseteq> B" "B \<subseteq> S"
       using insert.IH[OF fsub] by blast
     have xs: "x \<in> S" using insert.prems by blast
-    show ?case using b xs by (rule exI[where x="insert x B"], auto)
+    show ?case using b xs by (intro exI[where x="insert x B"], auto)
   qed
 qed'''
         result = Checker(self.config).check(control_record(sketch, conclusion=goal), backend_metadata=self.backend)
@@ -206,7 +206,9 @@ qed'''
 
     def test_partial_candidate_timeout_retries_heuristic_from_saved_state(self):
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case
-        config = replace(self.config, step_timeout_s=0.1)
+        # Both candidates share twice the step limit. A tiny limit lets a busy
+        # machine spend all of it on the first timeout, so leave a real margin.
+        config = replace(self.config, step_timeout_s=2)
         case = timeout_hammer_case(config)
         class RetryNative(NativeSearch):
             def request(self, record, sketch, **options):
@@ -338,7 +340,8 @@ qed'''
         for valid, goal, candidate in cases:
             with self.subTest(valid=valid, candidate=candidate):
                 self.assertIn(candidate, HEURISTICS)
-                row = control_record('proof -\n have irrelevant: True by simp\n show ?thesis using irrelevant\n sledgehammer\nqed', conclusion=goal)
+                # Restate the goal. ?thesis would be a function of the bound variables here.
+                row = control_record(f'proof -\n have irrelevant: True by simp\n show "{goal}" using irrelevant\n sledgehammer\nqed', conclusion=goal)
                 template = row['isabelle_theory_template'].replace('imports Main', 'imports Complex_Main')
                 target = sanitize_target(template, row['isabelle_target_name'])
                 row.update(isabelle_theory_template=template, isabelle_statement=target.statement,
@@ -358,14 +361,15 @@ qed'''
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.sanitize_isabelle import sanitize_target
         goal = (r"\<And>p::('a*'b)set. \<And>f::'a \<Rightarrow> 'b \<Rightarrow> 'c::real_normed_vector. "
                 r"norm (\<Sum>(x,k)\<in>p. f x k) \<le> (\<Sum>(x,k)\<in>p. norm (f x k))")
-        row = control_record('proof -\n show ?thesis\n sledgehammer\nqed', conclusion=goal)
+        row = control_record(f'proof -\n show "{goal}"\n sledgehammer\nqed', conclusion=goal)
         template = row['isabelle_theory_template'].replace('imports Main', 'imports Complex_Main')
         target = sanitize_target(template, row['isabelle_target_name'])
         row.update(isabelle_theory_template=template, isabelle_statement=target.statement,
             formal_statement=target.statement, isabelle_context_before_target=target.context_before_target,
             isabelle_target_proof_span=list(target.proof_span), isabelle_proof_prefix=target.proof_prefix)
-        config = replace(self.config, provers=('metis',))
-        result = Checker(config).check(row, force_hammer=True, backend_metadata=self.backend)
+        # Use the default provers, as real runs do. Isabelle2026 gives a tactic
+        # prover such as metis too few slices to find this proof on its own.
+        result = Checker(self.config).check(row, force_hammer=True, backend_metadata=self.backend)
         self.assertTrue(result['verified'], result['verify_error'])
         self.assertEqual(0, result['search_summary']['heuristic_attempts'])
         self.assertGreater(result['search_summary']['normalization_successes'], 0)
@@ -384,7 +388,7 @@ qed'''
                 r"norm (c *\<^sub>R u) \<le> b*c")
         for valid in (True, False):
             conclusion = goal if valid else goal.replace(r"0 \<le> c \<Longrightarrow> ", "")
-            row = control_record("proof -\n show ?thesis\n sledgehammer\nqed", conclusion=conclusion)
+            row = control_record(f'proof -\n show "{conclusion}"\n sledgehammer\nqed', conclusion=conclusion)
             template = row["isabelle_theory_template"].replace("imports Main", "imports Complex_Main")
             target = sanitize_target(template, row["isabelle_target_name"])
             row.update(isabelle_theory_template=template, isabelle_statement=target.statement,
@@ -577,6 +581,26 @@ qed'''
                 result = Checker(self.config).check(row, backend_metadata=self.backend)
                 self.assertTrue(result["verified"], result["verify_error"])
                 self.assertTrue(result["native_search"]["target_closed"])
+
+    def test_isabelle_judges_the_form_of_a_sketch(self):
+        parent = NativeSearch(self.config).infrastructure(deadline=time.monotonic() + self.config.target_timeout_s)
+        checker = Checker(self.config, native_factory=lambda cfg: PreparedNative(cfg, parent))
+        for sketch, failure in (
+            ("using TrueI by simp", None),
+            ("unfolding True_def\nproof (rule refl)\nqed", None),
+            ("proof (cases True)\n case True then show ?thesis by simp\nqed simp_all", None),
+            ("proof - show ?thesis using TrueI sledgehammer [timeout = 5] qed", None),
+            ("apply simp\ndone", None),
+            ("by", "sketch_step_failure"),
+            ("by simp\nqed", "sketch_step_failure"),
+            ("by\n unfold True_def\n rule refl", "sketch_step_failure"),
+            ("proof -\n show ?thesis by simp", "incomplete_proof"),
+            ("I could not find a proof.", "rejected_proof"),
+        ):
+            with self.subTest(sketch=sketch):
+                result = checker.check(control_record(sketch), backend_metadata=self.backend)
+                self.assertEqual(failure, result["failure_category"], result["verify_error"])
+                self.assertEqual(failure is None, result["verified"])
 
     def test_hundred_rsum_bound_original_context_imports(self):
         """Real import graph + 153 masked helpers; no model or target proof supplied."""

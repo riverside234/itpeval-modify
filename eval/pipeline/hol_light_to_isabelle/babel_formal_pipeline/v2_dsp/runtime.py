@@ -31,6 +31,14 @@ DEFAULT_THEORY_IMPORTS = {
     "Boolean_Algebras": "HOL.Boolean_Algebras",
     "Angles": "Triangle.Angles",
     "Square_Matrix": "Cayley_Hamilton.Square_Matrix",
+    "Old_Datatype": "HOL-Library.Old_Datatype",
+    "Nat_Bijection": "HOL-Library.Nat_Bijection",
+    "Gauss": "HOL-Number_Theory.Gauss",
+    "Complex_Transcendental": "HOL-Analysis.Complex_Transcendental",
+    "Summation_Tests": "HOL-Analysis.Summation_Tests",
+    "Liouville_Numbers_Misc": "Liouville_Numbers.Liouville_Numbers_Misc",
+    "Sigma": "Perfect-Number-Thm.Sigma",
+    "MoreGraph": "Koenigsberg_Friendship.MoreGraph",
 }
 
 

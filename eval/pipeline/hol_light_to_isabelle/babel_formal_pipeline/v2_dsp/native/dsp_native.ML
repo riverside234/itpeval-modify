@@ -237,9 +237,12 @@ fun run driver_theory request_file result_file =
         NONE => SOME step_budget
       | SOME [] => NONE
       | SOME _ => SOME (number nodes "reconstruction_timeout_s"));
+    (* After its own timeout Sledgehammer starts no prover, but it can still be
+       replaying proofs, in up to three groups of methods. Stopping it earlier
+       would also discard the proofs that were already replayed. *)
+    val hammer_limit = number nodes "hammer_timeout_s" + 3.0 * number nodes "preplay_timeout_s";
     (* Leave room for normalization, search, preplay and a reconstruction. *)
-    val hammer_reserve = number nodes "hammer_timeout_s" + number nodes "preplay_timeout_s" +
-      step_budget + the_default step_budget reconstruction_limit;
+    val hammer_reserve = hammer_limit + step_budget + the_default step_budget reconstruction_limit;
     val last_error = Unsynchronized.ref "";
     val heuristic_spent = Unsynchronized.ref 0.0;
     fun heuristic_remaining () = Real.max (0.0, 2.0 * step_budget - !heuristic_spent);
@@ -409,7 +412,7 @@ fun run driver_theory request_file result_file =
                                     preplay_timeout = number nodes "preplay_timeout_s"};
                       val returned = Unsynchronized.ref (NONE: (string list * (string * string) list) option);
                       val found = attempt "hammer" "native Sledgehammer" 0 (fn () =>
-                        (returned := SOME (bounded (budget + #preplay_timeout config)
+                        (returned := SOME (bounded hammer_limit
                             (DSP_Sledgehammer.search (fn params => settings := params) config) state); state));
                       val (candidates, params) =
                         (case (found, !returned) of
@@ -432,8 +435,8 @@ fun run driver_theory request_file result_file =
         val proper = filter Token.is_proper span;
         val name = (case proper of [] => "" | t :: _ => Token.content_of t);
       in
-        if name = "sledgehammer" then
-          if length proper = 1 then true else fail "sketch_parse_error" "sledgehammer must be standalone"
+        (* The search has its own provers and limits, so ignore any parameters. *)
+        if name = "sledgehammer" then true
         else if name = "" orelse member (op =) allowed name then false
         else fail "rejected_proof" ("forbidden proof command: " ^ name)
       end;
@@ -502,11 +505,15 @@ fun run driver_theory request_file result_file =
             patch_feedback := SOME (elem "completion_feedback" []
               (command_fields span @ the_default [] (try proof_state_fields current)))
           else ();
-        fun step span current =
-          explicit_step span current
-          handle exn => (feedback current span; Exn.reraise exn);
-        val commands = spans saved source
-          handle exn => (feedback saved []; Exn.reraise exn);
+        (* Isabelle/ML refuses to compile catch-all handlers. Capture the failure,
+           record where it happened, and raise it again unchanged. *)
+        fun reporting current span f x =
+          (case Exn.capture f x of
+            Exn.Res result => result
+          | Exn.Exn exn =>
+              (if Exn.is_interrupt exn then () else feedback current span; Exn.reraise exn));
+        fun step span current = reporting current span (explicit_step span) current;
+        val commands = reporting saved [] (spans saved) source;
         val next = fold step commands saved;
       in
         if closes_obligation saved next then next

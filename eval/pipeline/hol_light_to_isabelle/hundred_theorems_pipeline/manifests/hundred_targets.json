@@ -1,6 +1,610 @@
 {
   "source": "hundred-theorems",
   "direction": "hol-light-to-isabelle",
-  "notes": "Automatic unique-name candidates are inventoried from aligned files. Add reviewed renamed mappings here; do not infer declaration equivalence from a shared file title.",
-  "targets": []
+  "notes": "Automatic unique-name candidates are inventoried from aligned files. Add reviewed renamed mappings here; do not infer declaration equivalence from a shared file title. A renamed_match entry was matched by comparing both statements and still needs a human check before it becomes verified. A rejected entry removes an automatic pair whose two declarations share a name but state different theorems.",
+  "targets": [
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "gcd_bezout_sum_nat",
+      "hol_light_target_name": "GCD_BEZOUT_SUM",
+      "isabelle_target_name": "gcd_bezout_sum_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "divides_primepow_nat",
+      "hol_light_target_name": "DIVIDES_PRIMEPOW",
+      "isabelle_target_name": "divides_primepow_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "bezout_gcd_nat",
+      "hol_light_target_name": "BEZOUT_GCD",
+      "isabelle_target_name": "bezout_gcd_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_dvd_fact_iff",
+      "hol_light_target_name": "DIVIDES_FACT_PRIME",
+      "isabelle_target_name": "prime_dvd_fact_iff",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_factor_nat",
+      "hol_light_target_name": "PRIME_FACTOR",
+      "isabelle_target_name": "prime_factor_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "bigger_prime",
+      "hol_light_target_name": "EUCLID",
+      "isabelle_target_name": "bigger_prime",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "next_prime_bound",
+      "hol_light_target_name": "EUCLID_BOUND",
+      "isabelle_target_name": "next_prime_bound",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_power_mult_nat",
+      "hol_light_target_name": "PRIME_POWER_MULT",
+      "isabelle_target_name": "prime_power_mult_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_power_exp_nat",
+      "hol_light_target_name": "PRIME_POWER_EXP",
+      "isabelle_target_name": "prime_power_exp_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_odd_nat",
+      "hol_light_target_name": "PRIME_ODD",
+      "isabelle_target_name": "prime_odd_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_ge_2_nat",
+      "hol_light_target_name": "PRIME_GE_2",
+      "isabelle_target_name": "prime_ge_2_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "two_is_prime_nat",
+      "hol_light_target_name": "PRIME_2",
+      "isabelle_target_name": "two_is_prime_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_factorization_nat",
+      "hol_light_target_name": "PRIME_FACTORIZATION",
+      "isabelle_target_name": "prime_factorization_nat",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light uses index, Isabelle uses multiplicity."
+    },
+    {
+      "topic": "011_the_infinitude_of_primes",
+      "target_key": "prime_power_cancel",
+      "hol_light_target_name": "INDEX_DECOMPOSITION_UNIQUE",
+      "isabelle_target_name": "prime_power_cancel",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "Isabelle assumes prime p. HOL Light only assumes p is nonzero."
+    },
+    {
+      "topic": "003_the_denumerability_of_the_rational_numbers",
+      "target_key": "rat_denum",
+      "hol_light_target_name": "COUNTABLE_RATIONALS",
+      "isabelle_target_name": "rat_denum",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light states COUNTABLE for the rational reals. Isabelle gives a surjection from nat onto rat."
+    },
+    {
+      "topic": "007_law_of_quadratic_reciprocity",
+      "target_key": "Quadratic_Reciprocity_int",
+      "hol_light_target_name": "RECIPROCITY_LEGENDRE",
+      "isabelle_target_name": "Quadratic_Reciprocity_int",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "018_liouville_s_theorem_and_the_construction_of_transcendental_n",
+      "target_key": "liouville_irrational_algebraic",
+      "hol_light_target_name": "LIOUVILLE_IRRATIONAL",
+      "isabelle_target_name": "liouville_irrational_algebraic",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "018_liouville_s_theorem_and_the_construction_of_transcendental_n",
+      "target_key": "transcendental_liouville_constant",
+      "hol_light_target_name": "TRANSCENDENTAL_LIOUVILLE",
+      "isabelle_target_name": "transcendental_liouville_constant",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "019_four_squares_theorem",
+      "target_key": "sum_of_four_squares",
+      "hol_light_target_name": "LAGRANGE_NUM",
+      "isabelle_target_name": "sum_of_four_squares",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "022_the_non-denumerability_of_the_continuum",
+      "target_key": "uncountable_UNIV_real",
+      "hol_light_target_name": "UNCOUNTABLE_REALS",
+      "isabelle_target_name": "uncountable_UNIV_real",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "027_sum_of_the_angles_of_a_triangle",
+      "target_key": "angle_sum_triangle",
+      "hol_light_target_name": "TRIANGLE_ANGLE_SUM",
+      "isabelle_target_name": "angle_sum_triangle",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "030_the_ballot_problem",
+      "target_key": "main_real",
+      "hol_light_target_name": "BALLOT",
+      "isabelle_target_name": "main_real",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The Isabelle statement covers b < a only."
+    },
+    {
+      "topic": "030_the_ballot_problem",
+      "target_key": "valid_countings_Suc_Suc",
+      "hol_light_target_name": "VALID_COUNTINGS_SUC",
+      "isabelle_target_name": "valid_countings_Suc_Suc",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The Isabelle statement covers b < a only."
+    },
+    {
+      "topic": "034_divergence_of_the_harmonic_series",
+      "target_key": "not_convergent_harm",
+      "hol_light_target_name": "HARMONIC_DIVERGES'",
+      "isabelle_target_name": "not_convergent_harm",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light works in the reals. Isabelle generalizes to any real normed field."
+    },
+    {
+      "topic": "038_arithmetic_mean___geometric_mean",
+      "target_key": "arithmetic_geometric_mean",
+      "hol_light_target_name": "AGM_ROOT",
+      "isabelle_target_name": "arithmetic_geometric_mean",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light indexes by 1..n. Isabelle uses a finite set."
+    },
+    {
+      "topic": "055_product_of_segments_of_chords",
+      "target_key": "product_of_chord_segments",
+      "hol_light_target_name": "SEGMENT_CHORDS",
+      "isabelle_target_name": "product_of_chord_segments",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "065_isosceles_triangle_theorem",
+      "target_key": "isosceles_triangle",
+      "hol_light_target_name": "ISOSCELES_TRIANGLE_THEOREM",
+      "isabelle_target_name": "isosceles_triangle",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "070_the_perfect_number_theorem",
+      "target_key": "Euclid_book9_prop36",
+      "hol_light_target_name": "PERFECT_EUCLID",
+      "isabelle_target_name": "Euclid_book9_prop36",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "070_the_perfect_number_theorem",
+      "target_key": "perfect_number_theorem",
+      "hol_light_target_name": "PERFECT_EULER",
+      "isabelle_target_name": "perfect_number_theorem",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light writes the exponent as k. Isabelle writes it as n + 1."
+    },
+    {
+      "topic": "077_sum_of_kth_powers",
+      "target_key": "sum_binomial_times_bernoulli",
+      "hol_light_target_name": "BERNOULLI",
+      "isabelle_target_name": "sum_binomial_times_bernoulli",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "077_sum_of_kth_powers",
+      "target_key": "diff_bernpoly",
+      "hol_light_target_name": "RECURRENCE_BERNPOLY",
+      "isabelle_target_name": "diff_bernpoly",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "Replaces the automatic pair with DIFF_BERNPOLY, which is the derivative rule."
+    },
+    {
+      "topic": "077_sum_of_kth_powers",
+      "target_key": "has_field_derivative_bernpoly",
+      "hol_light_target_name": "DIFF_BERNPOLY",
+      "isabelle_target_name": "has_field_derivative_bernpoly",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "DIFF_BERNPOLY is the derivative rule, not Isabelle's diff_bernpoly."
+    },
+    {
+      "topic": "077_sum_of_kth_powers",
+      "target_key": "sum_diff",
+      "hol_light_target_name": "SUM_DIFFS",
+      "isabelle_target_name": "sum_diff",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "The Isabelle statement is the case m = 0."
+    },
+    {
+      "topic": "078_the_cauchy-schwarz_inequality",
+      "target_key": "Cauchy_Schwarz_ineq2",
+      "hol_light_target_name": "NORM_CAUCHY_SCHWARZ_ABS",
+      "isabelle_target_name": "Cauchy_Schwarz_ineq2",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "078_the_cauchy-schwarz_inequality",
+      "target_key": "power2_norm_eq_inner",
+      "hol_light_target_name": "NORM_POW_2",
+      "isabelle_target_name": "power2_norm_eq_inner",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "078_the_cauchy-schwarz_inequality",
+      "target_key": "inner_gt_zero_iff",
+      "hol_light_target_name": "DOT_POS_LT",
+      "isabelle_target_name": "inner_gt_zero_iff",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "078_the_cauchy-schwarz_inequality",
+      "target_key": "dot_norm_neg",
+      "hol_light_target_name": "DOT_NORM_SUB",
+      "isabelle_target_name": "dot_norm_neg",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "078_the_cauchy-schwarz_inequality",
+      "target_key": "inner_sum_left",
+      "hol_light_target_name": "DOT_LSUM",
+      "isabelle_target_name": "inner_sum_left",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "078_the_cauchy-schwarz_inequality",
+      "target_key": "inner_sum_right",
+      "hol_light_target_name": "DOT_RSUM",
+      "isabelle_target_name": "inner_sum_right",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light assumes FINITE. Isabelle does not need it."
+    },
+    {
+      "topic": "083_the_friendship_theorem",
+      "target_key": "even_card_set",
+      "hol_light_target_name": "ELEMENTS_PAIR_UP",
+      "isabelle_target_name": "even_card_set",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "HOL Light uses a symmetric relation. Isabelle uses an involution without fixed points."
+    },
+    {
+      "topic": "088_derangements_formula",
+      "target_key": "derangements_formula",
+      "hol_light_target_name": "THE_DERANGEMENTS_FORMULA",
+      "isabelle_target_name": "derangements_formula",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "088_derangements_formula",
+      "target_key": "count_derangements",
+      "hol_light_target_name": "DERANGEMENTS",
+      "isabelle_target_name": "count_derangements",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "088_derangements_formula",
+      "target_key": "card_derangements",
+      "hol_light_target_name": "NUMBER_OF_DERANGEMENTS",
+      "isabelle_target_name": "card_derangements",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "088_derangements_formula",
+      "target_key": "permutes_swap",
+      "hol_light_target_name": "PERMUTES_SWAP",
+      "isabelle_target_name": "permutes_swap",
+      "status": "rejected",
+      "semantic_alignment_verified": false,
+      "notes": "Isabelle composes a swap with a permutation of S. HOL Light says that swap(a,b) permutes {a,b}."
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_smult",
+      "hol_light_target_name": "POLY_CMUL",
+      "isabelle_target_name": "poly_smult",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_minus",
+      "hol_light_target_name": "POLY_NEG",
+      "isabelle_target_name": "poly_minus",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_mult",
+      "hol_light_target_name": "POLY_MUL",
+      "isabelle_target_name": "poly_mult",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_power",
+      "hol_light_target_name": "POLY_EXP",
+      "isabelle_target_name": "poly_power",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_DERIV",
+      "hol_light_target_name": "POLY_DIFF",
+      "isabelle_target_name": "poly_DERIV",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_isCont",
+      "hol_light_target_name": "POLY_CONT",
+      "isabelle_target_name": "poly_isCont",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "pderiv_add",
+      "hol_light_target_name": "POLY_DIFF_ADD",
+      "isabelle_target_name": "pderiv_add",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "pderiv_smult",
+      "hol_light_target_name": "POLY_DIFF_CMUL",
+      "isabelle_target_name": "pderiv_smult",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "pderiv_minus",
+      "hol_light_target_name": "POLY_DIFF_NEG",
+      "isabelle_target_name": "pderiv_minus",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "pderiv_mult",
+      "hol_light_target_name": "POLY_DIFF_MUL",
+      "isabelle_target_name": "pderiv_mult",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "pderiv_power_Suc",
+      "hol_light_target_name": "POLY_DIFF_EXP",
+      "isabelle_target_name": "pderiv_power_Suc",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "pderiv_iszero",
+      "hol_light_target_name": "POLY_DIFF_ISZERO",
+      "isabelle_target_name": "pderiv_iszero",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_eq_0_iff_dvd",
+      "hol_light_target_name": "POLY_LINEAR_DIVIDES",
+      "isabelle_target_name": "poly_eq_0_iff_dvd",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "order_mult",
+      "hol_light_target_name": "ORDER_MUL",
+      "isabelle_target_name": "order_mult",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "order_pderiv2",
+      "hol_light_target_name": "ORDER_DIFF",
+      "isabelle_target_name": "order_pderiv2",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": "Isabelle's order_pderiv has different premises, so order_pderiv2 is the counterpart."
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "order_unique_lemma",
+      "hol_light_target_name": "ORDER_UNIQUE",
+      "isabelle_target_name": "order_unique_lemma",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "order",
+      "hol_light_target_name": "ORDER_THM",
+      "isabelle_target_name": "order",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_roots_finite",
+      "hol_light_target_name": "POLY_ROOTS_FINITE_SET",
+      "isabelle_target_name": "poly_roots_finite",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_diff",
+      "hol_light_target_name": "POLY_DIFF",
+      "isabelle_target_name": "poly_diff",
+      "status": "rejected",
+      "semantic_alignment_verified": false,
+      "notes": "Isabelle's poly_diff evaluates p - q. HOL Light's POLY_DIFF is the derivative rule."
+    },
+    {
+      "topic": "089_the_factor_and_remainder_theorems",
+      "target_key": "poly_zero",
+      "hol_light_target_name": "POLY_ZERO",
+      "isabelle_target_name": "poly_zero",
+      "status": "rejected",
+      "semantic_alignment_verified": false,
+      "notes": "Isabelle's poly_zero says that a polynomial with a root is zero iff its degree is 0. HOL Light's POLY_ZERO says that all coefficients vanish."
+    },
+    {
+      "topic": "094_the_law_of_cosines",
+      "target_key": "cosine_law_triangle",
+      "hol_light_target_name": "LAW_OF_COSINES",
+      "isabelle_target_name": "cosine_law_triangle",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "094_the_law_of_cosines",
+      "target_key": "sine_law_triangle",
+      "hol_light_target_name": "LAW_OF_SINES",
+      "isabelle_target_name": "sine_law_triangle",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    },
+    {
+      "topic": "098_bertrand_s_postulate",
+      "target_key": "ln_fact_conv_mangoldt",
+      "hol_light_target_name": "MANGOLDT",
+      "isabelle_target_name": "ln_fact_conv_mangoldt",
+      "status": "renamed_match",
+      "semantic_alignment_verified": false,
+      "notes": ""
+    }
+  ]
 }

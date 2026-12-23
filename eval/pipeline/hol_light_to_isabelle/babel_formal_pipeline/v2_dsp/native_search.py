@@ -12,9 +12,10 @@ from pathlib import Path
 
 from ..common import fingerprint, repo_path
 from ..isabelle_syntax import inventory_isabelle_declarations, tokens
+from ..preflight_storage import write_bytes
 from ..theory_context import validate_context
-from .input_contract import normalize_proof, normalize_sketch
-from .runtime import DspConfig, NATIVE_DIR, RUNTIME_DIR, OwnedProcess, adapter_hashes
+from .input_contract import normalize_proof
+from .runtime import DspConfig, NATIVE_DIR, RUNTIME_DIR, OwnedProcess, hash_file
 
 PROTOCOL_VERSION = "dsp_native_request_v1"
 RESULT_VERSION = "dsp_native_result_v1"
@@ -39,9 +40,51 @@ AUXILIARY_SOURCES = {
         "423110be6c919dec5add93272fe461371562ea66fec40bd3832bcbb3a6627bf0"),
 }
 
+# HOL-Library.Countable names this file relative to its own folder.
+DISTRIBUTION_FILES = {
+    "../Tools/BNF/bnf_lfp_countable.ML": "~~/src/HOL/Tools/BNF/bnf_lfp_countable.ML",
+}
 
-def inherits_core_set(config: DspConfig, theory_name: str) -> bool:
-    return config.base_session == "HOL" and theory_name == "Set"
+
+# AFP entries that own theories imported by the datasets.
+AFP_SESSIONS = frozenset({
+    "Triangle", "Cayley_Hamilton", "Pratt_Certificate", "FOL_Compactness",
+    "Liouville_Numbers", "Perfect-Number-Thm", "Koenigsberg_Friendship",
+})
+
+# Theory.ancestors_of Main in Isabelle2026. Every worker imports Main, so these
+# theories are loaded with their proofs before a target could be opened.
+MAIN_THEORIES = frozenset("""
+    ATP Alethe_Arith_Rewrites Alethe_Arith_Rewrites_Lemmas Alethe_Boolean_Rewrites
+    Alethe_Boolean_Rewrites_Lemmas Alethe_Builtin_Rewrites Alethe_Rare_Interface
+    Alethe_Rare_Nary_Ops Alethe_UF_Rewrites Alethe_cvc5_Rewrites Argo
+    BNF_Cardinal_Arithmetic BNF_Cardinal_Order_Relation BNF_Composition BNF_Def
+    BNF_Fixpoint_Base BNF_Greatest_Fixpoint BNF_Least_Fixpoint
+    BNF_Wellorder_Constructions BNF_Wellorder_Embedding BNF_Wellorder_Relation
+    Basic_BNF_LFPs Basic_BNFs Binomial Bit_Operations Boolean_Algebras
+    Code_Evaluation Code_Generator Code_Numeral Complete_Lattices
+    Complete_Partial_Order Conditionally_Complete_Lattices Ctr_Sugar Enum
+    Equiv_Relations Euclidean_Rings Extraction Factorial Fields Filter Finite_Set
+    Fun Fun_Def Fun_Def_Base GCD Groebner_Basis Groups Groups_Big Groups_List HOL
+    Hilbert_Choice Inductive Int Lattices Lattices_Big Lazy_Sequence Lifting
+    Lifting_Set Limited_Sequence List Main Map Meson Metis Mirabelle Nat Nitpick
+    Num Numeral_Simprocs Nunchaku Option Order_Relation Orderings Parity
+    Partial_Function Power Predicate Predicate_Compile Presburger Product_Type Pure
+    Quickcheck_Exhaustive Quickcheck_Narrowing Quickcheck_Random Quotient Random
+    Random_Pred Random_Sequence Record Relation Rings SAT SMT SMT_CVC
+    Semiring_Normalization Set Set_Interval Sledgehammer String Sum_Type Transfer
+    Transitive_Closure Try0 Try0_HOL Typedef Typerep Wellfounded Wfrec Zorn
+""".split())
+
+
+def inherited_by_main(theory_name: str) -> bool:
+    """The worker's ancestor check rejects these targets. Find them without a build."""
+    return theory_name in MAIN_THEORIES
+
+
+def inherited_message(theory_name: str) -> str:
+    return (f"Theory {theory_name} is part of Isabelle's Main, so its proofs are already "
+            "loaded and the target cannot be checked in isolation")
 
 
 def forbidden_fact_names(context) -> list[str]:
@@ -57,13 +100,20 @@ def forbidden_fact_names(context) -> list[str]:
         and (d.char_start == len(context.prefix) or d.name not in prior)))
 
 
+def locate_distribution_files(source: str) -> str:
+    """Let a theory outside the Isabelle distribution load the ML files next to the original."""
+    for name, path in DISTRIBUTION_FILES.items():
+        source = source.replace(name, path)
+    return source
+
+
 def stage_auxiliary_files(prefix: str, theory_name: str, config: DspConfig, directory: Path) -> list[dict]:
     """Resolve only audited trusted context files from configured AFP roots."""
     items = tokens(prefix)
     words = {t.text for t in items if t.kind == "word"}
     if theory_name == "Polynomial" and "lift_definition" in words and "setup_lifting" not in words:
         raise NativeFailure("input_error", "Saved Polynomial context lacks setup_lifting. "
-            "Re-extract Hundred Theorems records with the current masker (repair_p2); "
+            "Re-extract Hundred Theorems records with the current masker; "
             "old records/drafts/sketches contain a stale context and must be regenerated.")
     staged = {}
     for index, item in enumerate(items):
@@ -73,11 +123,11 @@ def stage_auxiliary_files(prefix: str, theory_name: str, config: DspConfig, dire
         if arg is None or arg.kind not in {"string", "cartouche"}:
             raise NativeFailure("import_error", "Unsupported auxiliary-file command: " + item.text)
         name = arg.text[1:-1] if arg.kind == "string" or arg.text.startswith(chr(0x2039)) else arg.text[7:-8]
+        if name in staged or name in DISTRIBUTION_FILES.values():
+            continue
         spec = AUXILIARY_SOURCES.get((theory_name, name))
         if spec is None:
             raise NativeFailure("import_error", "No audited auxiliary source for " + theory_name + "/" + name)
-        if name in staged:
-            continue
         relative, expected = spec
         found = None
         for configured in config.session_roots:
@@ -147,8 +197,26 @@ def resolve_imports(source: str, config: DspConfig, *, theory_name: str) -> tupl
     for item, before, after in reversed(list(zip(items, original, resolved))):
         if before != after:
             source = source[:item.start] + quote(after) + source[item.end:]
-    return source, {"original_imports": original, "resolved_imports": resolved,
-                    "session_dependencies": sessions}
+    return locate_distribution_files(source), {"original_imports": original, "resolved_imports": resolved,
+                                               "session_dependencies": sessions}
+
+
+def resolve_batch(config: DspConfig, records: list[dict]) -> list[dict]:
+    """Collect the import resolutions that a shared build needs.
+
+    A record that cannot be resolved repeats its error in its own job, so it
+    stops the shared build only when no record can be resolved.
+    """
+    resolved, rejected = [], None
+    for record in records:
+        try:
+            context = validate_context(record)
+            resolved.append(resolve_imports(context.prefix, config, theory_name=context.theory_name)[1])
+        except (NativeFailure, ValueError) as exc:
+            rejected = rejected or exc
+    if rejected is not None and not resolved:
+        raise rejected
+    return resolved
 
 
 def session_clause(resolution: dict) -> str:
@@ -343,18 +411,25 @@ class NativeSearch:
             raise NativeFailure(category, build_error(str(exc), details), details=details) from exc
 
     def infrastructure(self, *, deadline: float) -> tuple[Path, str]:
-        identity = fingerprint({"adapter": adapter_hashes(), "base_session": self.config.base_session})[:16]
+        sources = [path for path in NATIVE_DIR.iterdir() if path.suffix in {".thy", ".ML"}]
+        session = (" = " + quote(self.config.base_session) +
+                   " +\n  options [document = false, threads = 1, parallel_proofs = 0, timeout_scale = 1.0]\n"
+                   "  theories DSP_Native (global)\n")
+        # Name the session after what Isabelle compiles. A change to the Python code
+        # then keeps this heap and every import heap built on it.
+        identity = fingerprint({"session": session, "sources": {path.name: hash_file(path) for path in sources}})[:16]
         name = "DSP_Native_" + identity
         directory = repo_path(RUNTIME_DIR) / "infrastructure" / identity
         directory.mkdir(parents=True, exist_ok=True)
-        for source in NATIVE_DIR.iterdir():
-            if source.suffix in {".thy", ".ML"}:
-                destination = directory / source.name
-                if not destination.is_file() or destination.read_bytes() != source.read_bytes():
-                    shutil.copyfile(source, destination)
-        root = ('session ' + name + ' = ' + quote(self.config.base_session) +
-                ' +\n  options [document = false, threads = 1, parallel_proofs = 0, timeout_scale = 1.0]\n  theories DSP_Native (global)\n')
-        (directory / "ROOT").write_text(root, encoding="utf-8")
+        for source in sources:
+            destination = directory / source.name
+            if not destination.is_file() or destination.read_bytes() != source.read_bytes():
+                shutil.copyfile(source, destination)
+        root = "session " + name + session
+        # Another run may be reading this shared ROOT. Leave a current one alone.
+        destination = directory / "ROOT"
+        if not destination.is_file() or destination.read_text(encoding="utf-8") != root:
+            write_bytes(destination, root.encode("utf-8"))
         # isabelle build validates heap freshness; no success marker substitutes for that check.
         code = self.run_build(directory, name, timeout_s=self.config.startup_timeout_s,
                               deadline=deadline, heap=True)
@@ -398,12 +473,10 @@ class NativeSearch:
         elif fact_names:
             raise ValueError("fact_names requires the inspect_facts action")
         if action in {"search", "complete"}:
-            sketch = normalize_sketch(sketch, allow_hammer=action == "search",
-                                      allow_fact_prefix=completion_site is not None)
+            sketch = normalize_proof(sketch, allow_hammer=action == "search")
         prefix, resolution = resolve_imports(context.prefix, self.config, theory_name=context.theory_name)
         imports = resolution["resolved_imports"]
-        external_sessions = sorted(set(resolution["session_dependencies"]) &
-                                   {"Triangle", "Cayley_Hamilton", "Pratt_Certificate", "FOL_Compactness"})
+        external_sessions = sorted(AFP_SESSIONS.intersection(resolution["session_dependencies"]))
         if external_sessions and not self.config.session_roots:
             raise NativeFailure("import_error",
                 "Missing AFP session roots for " + ", ".join(external_sessions) +

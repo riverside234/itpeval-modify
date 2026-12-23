@@ -47,10 +47,10 @@ research problem.
 | V2, original DSP baseline | HOL Light → Isabelle/HOL | Babel Formal; Hundred Theorems | Isar sketches checked by DSP/PISA/Isabelle2021 in `v2_dsp_pisa` |
 
 The current V2 extraction yields **163 candidate pairs across 16 Babel Formal
-topics** and **99 candidate pairs across 13 Hundred Theorems file groups**. These
+topics** and **157 candidate pairs across 24 Hundred Theorems file groups**. Most
 are declaration-name matches, including helper lemmas; they require semantic
 review before defining a final evaluation cohort. The latter count does not
-represent 99 independently reviewed instances of the famous 100 theorems.
+represent 157 independently reviewed instances of the famous 100 theorems.
 
 ## How the V2 pipeline works
 

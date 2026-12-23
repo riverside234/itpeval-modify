@@ -72,7 +72,7 @@ local
         (Term.aconv_untyped (DSP_Sledgehammer.search_goal (Toplevel.proof_of plain_goal),
           \<^prop>\<open>True\<close>));
       val pair_goal = open_test_goal
-        "lemma dsp_pair_goal: \"(\\<Sum>(x,y)\\<in>A. (x::nat) + y) = (\\<Sum>z\\<in>A. fst z + snd z)\"";
+        "lemma dsp_pair_goal: \"(\<Sum>(x,y)\<in>A. (x::nat) + y) = (\<Sum>z\<in>A. fst z + snd z)\"";
       val _ = expect "pair binder is detected in the typed goal" true
         (DSP_Native.has_pair_binder pair_goal);
       val hints = DSP_Sledgehammer.fact_hints (Toplevel.proof_of pair_goal);

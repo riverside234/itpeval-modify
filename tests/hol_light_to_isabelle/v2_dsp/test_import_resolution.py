@@ -133,6 +133,7 @@ class ImportResolutionTests(unittest.TestCase):
         with patch.object(sys, 'argv', args), patch.object(DspConfig, 'metadata', return_value=BACKEND), patch(
                 BASE+'run_babel.gate_records', return_value=failure), patch(
                 BASE+'prove.prepare_batch') as prepare, patch(
+                BASE+'parallel.available_memory_bytes', return_value=64 * 1024**3), patch(
                 BASE+'generate_sketch.call_draft_model') as model, contextlib.redirect_stdout(io.StringIO()):
             main(expected_source='hundred-theorems', results_dir=str(self.path))
         model.assert_not_called()

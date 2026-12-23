@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..common import RESULTS_DIR, repo_path
 from ..theory_context import validate_context
-from .input_contract import clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_sketch, normalize_proof
+from .input_contract import clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_proof
 from .native_search import NativeFailure, NativeSearch
 from .proof_completion import timeout_trigger
 from .runtime import DspConfig
@@ -163,7 +163,7 @@ class Checker:
                                     record.get("input_error") or record["sketch_error"])
             result.update(input_metadata(record, mode))
             validate_context(record)
-            sketch = normalize_sketch(record.get("isabelle_sketch", ""))
+            sketch = normalize_proof(record.get("isabelle_sketch", ""), allow_hammer=True)
             stage = "toolchain_error"
             result["backend_metadata"] = backend_metadata or self.config.metadata()
             directory = self.directory("target-")

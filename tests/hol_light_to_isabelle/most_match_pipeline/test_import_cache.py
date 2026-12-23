@@ -13,6 +13,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.sanitize_isabelle
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import import_cache as cache
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import lab_preflight as lab
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import native_search as native
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import parallel
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import PreparedNative
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.parallel import ParallelPlan
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
@@ -124,6 +125,72 @@ class ImportHeapTests(unittest.TestCase):
         self.assertEqual('import_build_error', raised.exception.category)
         self.assertEqual(1, raised.exception.details['build_returncode'])
 
+    def broken_library(self, *builds):
+        """Prepare two import sets, one of which Isabelle cannot build.
+
+        Each entry gives the exit status and log of one Isabelle call.
+        """
+        good, bad = record('"HOL-Library.Finite_Map"', 'good'), record('"HOL-Library.Nope"', 'bad')
+        names = {parent.imports: parent.session for parent in self.build([good, bad])[0].values()}
+        good_session, bad_session = names['HOL-Library.Finite_Map',], names['HOL-Library.Nope',]
+        self.factory.reset_mock()
+        pending = iter(builds)
+
+        def process(command, *, log_path, **options):
+            code, log = next(pending)
+            log_path.write_text(log.format(good=good_session, bad=bad_session))
+            return Mock(run=Mock(return_value=code))
+
+        self.factory.side_effect = process
+        parents, report = self.build([good, bad])
+        return {parent.session: parent for parent in parents.values()}, report, good_session, bad_session
+
+    def assert_only_bad_set_is_blocked(self, parents, report, good, bad, message):
+        self.assertFalse(report['ok'])
+        self.assertEqual([bad], [item['session'] for item in report['failed_import_sets']])
+        self.assertEqual(good, parents[good].job_parent()[1])
+        with self.assertRaisesRegex(native.NativeFailure, message) as raised:
+            parents[bad].job_parent()
+        self.assertEqual('import_build_error', raised.exception.category)
+        self.assertIn('HOL-Library.Nope', str(raised.exception))
+
+    def test_failed_session_blocks_only_its_own_import_set(self):
+        # Output of Isabelle2026 for a session with a failing proof.
+        log = ('Building {bad} ...\nBuilding {good} ...\n'
+               '{bad} FAILED (see also "isabelle build_log -H Error {bad}")\n'
+               '*** Failed to apply initial proof method (line 3 of "/lab/Nope.thy"):\n'
+               '*** goal (1 subgoal):\n***  1. False\n'
+               'Finished {good} (0:00:26 elapsed time)\nUnfinished session(s): {bad}\n')
+        parents, report, good, bad = self.broken_library((1, log))
+        self.assertEqual(1, self.factory.call_count)  # Isabelle already finished the other heap.
+        self.assert_only_bad_set_is_blocked(parents, report, good, bad, 'Failed to apply initial proof method')
+
+    def test_missing_theory_is_left_out_and_the_remaining_heaps_are_built(self):
+        # Isabelle checks all sources first and stops without building any heap.
+        log = ('*** Cannot load theory "HOL-Library.Nope"\n'
+               '*** No such file: "HOL-Library.Nope"\n'
+               '*** The error(s) above occurred in session "{bad}" (line 1 of "/lab/ROOT")\n')
+        parents, report, good, bad = self.broken_library((2, log), (0, 'Finished {good}\n'))
+        self.assertEqual(2, self.factory.call_count)
+        self.assertEqual([good], [name for name in self.factory.call_args.args[0] if name in {good, bad}])
+        self.assert_only_bad_set_is_blocked(parents, report, good, bad, 'No such file')
+
+    def test_library_failure_without_a_named_session_stops_the_batch(self):
+        with self.assertRaisesRegex(native.NativeFailure, 'No space left on device'):
+            self.broken_library((2, '*** No space left on device\n'))
+        self.assertEqual(1, self.factory.call_count)
+
+    def test_library_timeout_explains_how_to_continue(self):
+        self.process.run.side_effect = TimeoutError('native build deadline exceeded')
+        with self.assertRaisesRegex(native.NativeFailure, 'Finished heaps are kept.*dependency_timeout_s'):
+            self.build([record()])
+
+    def test_unresolvable_target_does_not_stop_the_other_import_sets(self):
+        good = record('"HOL-Library.Finite_Map"', 'good')
+        parents, report = self.build([record('V2Control', 'bad'), good])
+        self.assertTrue(report['ok'])
+        self.assertEqual([('HOL-Library.Finite_Map',)], [parent.imports for parent in parents.values()])
+
     def test_sigkill_and_library_build_failures_are_distinguished(self):
         job = self.root/'job'
         job.mkdir()
@@ -156,8 +223,7 @@ class ImportHeapTests(unittest.TestCase):
         self.mock(lab.DspConfig, 'load', return_value=self.config)
         self.mock(lab.DspConfig, 'metadata', return_value={'backend_fingerprint':'test'})
         self.mock(lab, 'plan_parallel', return_value=self.plan)
-        self.mock(lab.NativeSearch, 'infrastructure', return_value=self.parent)
-        self.mock(lab, 'prepare_dependencies', return_value={'ok':True})
+        self.mock(lab, 'prepare_adapter', return_value=self.parent)
         heaps = self.mock(lab, 'prepare_import_parents', return_value=({}, {'ok':True, 'import_sets':1}))
         fixture = self.mock(lab, 'run_fixture')
         proof = self.mock(lab, 'run_proof_case')
@@ -172,6 +238,8 @@ class ImportHeapTests(unittest.TestCase):
         self.assertEqual(0, result['backend_controls_executed'])
         self.assertEqual(2, checker.call_count)
         self.assertEqual(rows, heaps.call_args.args[1])
+        self.assertEqual(['metadata', 'infrastructure', 'import_heaps'],
+                         [r['name'] for r in result['checks'] if r['domain'] == 'setup'])
         fixture.assert_not_called()
         proof.assert_not_called()
         self.assertEqual(2, result['context_execution']['successful_this_run'])
@@ -202,7 +270,8 @@ class FailureSelectionTests(unittest.TestCase):
         for c in report['checks']:
             if c['domain']=='context':
                 records.append({**row, **dict(zip(('source','theorem_id','topic','target_key'), c['target']))})
-        with patch.object(most, 'extract_records', return_value=records), patch.object(most,'validate_context'), patch.object(
+        with patch.object(most, 'extract_records', return_value=records), patch.object(
+            parallel, 'available_memory_bytes', return_value=256 * 1024**3), patch.object(most,'validate_context'), patch.object(
             most, 'validate_prompt_context'), patch.object(most,'resolve_imports', return_value=('',{'resolved_imports':['Main'],
                 'session_dependencies':[]})), patch.object(most,'run_lab_preflight',return_value={'status':'complete','ok':True}) as run, patch.object(
             most, 'select_contexts',return_value=(records,{})), contextlib.redirect_stdout(io.StringIO()):

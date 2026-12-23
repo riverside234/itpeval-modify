@@ -8,7 +8,7 @@ prefix and imports.
 | Arm | Prompt reference selection |
 |---|---|
 | baseline | The references in the original extracted record. |
-| context | Follow explicit references and simple aliases to earlier theorems. Select masked statements, definitions and candidate Isabelle signatures. Cross-file loads are optional. |
+| context | Follow explicit references and simple aliases to earlier theorems. Select their statements, the definitions behind them and candidate Isabelle facts. Cross-file loads are optional. |
 | context-native | Resolve the Isabelle shortlist in the verifier's actual context before the oracle. Supply resolved names and typed propositions. |
 | expand | Use the Mode A references and add complete HOL Light proofs for selected dependencies. |
 | expand-native | Use the native Mode A references and add complete HOL Light proofs where a unique live name candidate has yet to be supplied. |
@@ -27,22 +27,43 @@ paired run on such a target, set a higher limit in the helper config if the
 chosen model has sufficient context. Use that config for both arms. The
 vLLM client also checks input tokens and reserves room for model output.
 
-Scope and the masked source target take priority. Reports distinguish
-a missing or ambiguous statement, traversal or size limits, and a candidate
-that does not resolve in the native context. Retrieved Isabelle references
+Scope and the selected source statement take priority. Reports distinguish
+traversal or size limits, omitted programs, and a candidate that does not
+resolve in the native context. Retrieved Isabelle references
 exclude the target and later declarations. The native lookup returns signatures only, including all
 propositions of a fact bundle when it fits the lookup limit.
 
-The source index supports literal top-level prove declarations and simple
-aliases. Reports record opaque bindings, possible local shadowing and unresolved
+The source index supports literal top-level prove declarations, definitions
+and simple aliases. Reports record opaque bindings, possible local shadowing and unresolved
 loads. Dependencies used implicitly inside tactics are outside the static scan.
 Babel Formal and Hundred Theorems load HOL Light source by aligned ID from
 `eval/data` and check its hashes against the extraction record. Most-match
-uses its proof and statement files. Isabelle snapshot traversal follows
+uses its proof files. Isabelle snapshot traversal follows
 explicit imports available in the shared masked AFP and HOL snapshots.
 Native availability is scoped to the pre-oracle context. A resolved signature
 can still require a bridge, an instantiation or additional premises. A name
 match is a candidate correspondence.
+
+## What the prompt contains
+
+The system prompt holds all rules. Every target of an arm gets the same text,
+so a provider can serve it from its prompt cache. The user prompt holds only
+the target's own material. In the context and expand arms that is:
+
+- **Isabelle references.** The active locale or context, the definitions behind
+  the target statement (two levels), the definitions that the HOL Light proof
+  names, and at most `max_fact_candidates` facts with their definitions. Facts
+  rank by the rare names they share with the target and by their distance from
+  it. A name that only the HOL Light side uses counts half.
+- **HOL Light references.** The selected statement, the definitions behind it,
+  and each earlier declaration that the followed proofs name. Theorems appear
+  without proofs. A program that contains a proof or exceeds 400 characters is
+  left out and reported as `program_omitted`.
+- **Helper proofs** in the expand arms. The HOL Light references then leave out
+  the statement of a helper that appears with its proof.
+
+The selection stops when no related declaration is left. The caps are upper
+limits, and most prompts stay well below them.
 
 ## Offline inspection
 
@@ -111,11 +132,10 @@ pins 23 files available in the dataset. An unmapped literal is reported even
 when a different file has the same basename. To add sources, copy the manifest
 and set `source_load_manifest` to your copy. It has `version: 1`, a
 repository-local `root`, and `files` keyed by exact load paths. Each entry
-gives a `proof` path under that root and a `proof_sha256`. Optional
-`statement` and `statement_sha256` fields give a paired masked snapshot.
-Hashes use UTF-8 text with normalized line endings. For a proof-only entry,
-the model receives only the proposition extracted from a supported literal
-`prove` declaration. Definition excerpts require a matching masked snapshot.
+gives a `proof` path under that root and a `proof_sha256`.
+Hashes use UTF-8 text with normalized line endings. The references show
+statements and definitions from these files. A proof appears only as a helper
+package in an expand arm.
 
 The load walk is bounded by `max_load_depth`, `max_load_files`, and
 `max_load_directives`. It is available for each dataset and depends on which
@@ -149,8 +169,8 @@ The lab inspection opens the original target in the normal scratch context. It
 performs fact lookup without model calls or proof search. The report is in
 context-native/inspection.jsonl. It includes the snapshot-to-native selection
 change and reports when a candidate is unavailable, dynamic or too large.
-Native runs with the HOL parent record Hundred Theorems targets in Core Set
-as `unavailable_context`.
+Every worker inherits Isabelle's Main. Targets from a theory in Main, such as
+`Set`, are recorded as `unavailable_context`.
 
 Run the paired sketches with one shared configuration:
 
@@ -181,7 +201,7 @@ Complete run artifacts live under the ignored results directory.
 ## Mode B source proof expansion
 
 Use `--helper-mode expand` with the same original extraction records and
-helper config. The HOL Light reference stays proof-masked. The separate
+helper config. The HOL Light references stay free of proofs. The separate
 `source_helper_bundle` contains whole source proofs in child-before-parent
 order with their statements, spans, dependency references and candidate
 Isabelle facts. The model uses these proofs to establish required instances
@@ -194,7 +214,7 @@ The default expansion budgets are configurable in `--helper-config`.
 |---|---:|
 | `max_helper_proof_chars` per proof | 12,000 |
 | `max_total_helper_proof_chars` for all proof text | 32,000 |
-| `max_helper_support_chars` including statements, labels and instructions | 40,000 |
+| `max_helper_support_chars` including statements and names | 40,000 |
 | `max_prompt_chars` for the complete prompt | 100,000 |
 
 A package that exceeds a limit stays out of the prompt in its entirety.

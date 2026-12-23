@@ -15,7 +15,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import (
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.prompt import normalize_visible_content
 from .input_contract import (cli_mode, MODES, envelope, clean_record, input_metadata, load_inputs,
-                             validate_artifacts, normalize_sketch, SKETCH_VALIDATOR_VERSION, draft_provenance,
+                             validate_artifacts, normalize_proof, SKETCH_VALIDATOR_VERSION, draft_provenance,
                              output_path as native_output_path)
 from .direct_sketch_prompt import build_direct_sketch_prompt, DIRECT_PROMPT_VERSION
 from .export_dsp import DEFAULT_OUTPUT as DEFAULT_INPUT, export_record
@@ -44,7 +44,7 @@ def completed_generation(row, *, keep_rejections=False):
     if row.get("pipeline") != "v2-dsp" or row.get("sketch_validator_version") != SKETCH_VALIDATOR_VERSION:
         return False
     if row.get("sketch_error"):
-        # A visible model answer rejected by the validator is a real sample.
+        # A visible model answer that the guard refused is a real sample.
         # Transport failures have no answer and may be retried.
         return keep_rejections and bool(row.get("sketch_response_content"))
     return bool(row.get("isabelle_sketch"))
@@ -59,10 +59,10 @@ def validate_sketch_concurrency(concurrency, config):
 
 def _store_response(result, response):
     result["sketch_response"] = getattr(response, "metadata", {})
-    # Retain final text and usage even if Sketch validation fails.
+    # Retain final text and usage even if the guard refuses the Sketch.
     result["sketch_response_content"] = visible_text(response)
     body = normalize_visible_content(result["sketch_response_content"])
-    result["isabelle_sketch"] = normalize_sketch(body)
+    result["isabelle_sketch"] = normalize_proof(body, allow_hammer=True)
     result["sketch_error"], result["failure_category"] = None, None
 
 

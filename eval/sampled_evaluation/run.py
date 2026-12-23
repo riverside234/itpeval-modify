@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import random
 import secrets
 import time
+import traceback
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import (
     LAB_REPO_ROOT, fingerprint, key, read_jsonl, repo_path, require_source, validate_layout, write_jsonl,
@@ -17,16 +19,18 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.completion_config import (
     DEFAULT_PROFILE, add_completion_arguments, resolve_completion,
 )
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure, inherited_by_main
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.parallel import (
     MAX_WORKERS, add_parallel_arguments, parallel_options,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
 from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import ContextConfig, context_arm
 from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DATASETS
+from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import stop_reason
 from eval.pipeline.hol_light_to_isabelle.context_helpers.workflow import run_experiment, verification_directory
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_light import extract_records as extract_hundred
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.common import DATASET_ROOT
+from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import theory_header
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records as extract_most_match
 from eval.pipeline.proof_transfer.llm import resolve_model_config
 
@@ -44,38 +48,84 @@ CONFIGS = Path("eval/configs/hol_light_to_isabelle")
 REPORTS = Path("eval-res")
 
 
-def load_sample(run, *, dataset, count, seed):
-    """Freeze a uniform sample of distinct extracted theorems without replacement."""
-    inputs = run / "records.jsonl"
-    manifest = run / "sample.json"
-    spec = {"version": 1, "dataset": dataset, "count": count, "seed": seed}
-    source = DATASETS[dataset].source
-    if manifest.is_file():
-        sample = json.loads(manifest.read_text(encoding="utf-8"))
-        if not isinstance(sample, dict):
-            raise ValueError(f"invalid sample manifest: {manifest}")
-        records = read_jsonl(inputs)
-        require_source(records, source)
-        if (any(sample.get(name) != value for name, value in spec.items())
-                or len(records) != count or len({key(row) for row in records}) != count
-                or fingerprint(records) != sample.get("records_sha256")):
-            raise ValueError(f"saved sample is inconsistent: {manifest}")
-        return records, sample
+def evaluable_targets(extracted):
+    """Leave out targets from Isabelle's Main, whose own proofs are always loaded."""
+    population, excluded = {}, Counter()
+    for row in extracted:
+        theory, _ = theory_header(row["isabelle_theory_template"])
+        if inherited_by_main(theory):
+            excluded[theory] += 1
+        else:
+            population[key(row)] = row
+    return population, dict(excluded)
 
+
+def read_sample(run, spec):
+    manifest = run / "sample.json"
+    sample = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(sample, dict):
+        raise ValueError(f"invalid sample manifest: {manifest}")
+    records = read_jsonl(run / "records.jsonl")
+    require_source(records, DATASETS[spec["dataset"]].source)
+    if (any(sample.get(name) != value for name, value in spec.items())
+            or len(records) != spec["count"] or len({key(row) for row in records}) != spec["count"]
+            or fingerprint(records) != sample.get("records_sha256")):
+        raise ValueError(f"saved sample is inconsistent: {manifest}")
+    return records, sample
+
+
+def write_sample(run, records, sample):
+    inputs = run / "records.jsonl"
+    temporary = write_jsonl(inputs.with_suffix(".jsonl.tmp"), records)
+    replace_file(temporary, inputs)
+    write_json(run / "sample.json", sample)
+
+
+def resume_sample(run, extracted, spec):
+    """Keep a saved cohort and bring its records up to date with the extraction."""
+    records, sample = read_sample(run, spec)
+    current = {key(row): row for row in extracted}
+    missing = ["/".join(key(row)[2:]) for row in records if key(row) not in current]
+    if missing:
+        raise ValueError(f"the saved sample {run.name} has {len(missing)} targets that are no longer extracted "
+                         f"({', '.join(missing[:5])}{', ...' if len(missing) > 5 else ''}). "
+                         f"Choose another --seed or --count, or move {run} away to draw a new sample")
+    latest = [current[key(row)] for row in records]
+    if fingerprint(latest) != sample["records_sha256"]:
+        changed = sum(fingerprint(new) != fingerprint(old) for new, old in zip(latest, records))
+        print(f"The extraction changed. Updating {changed} of {len(records)} saved records", flush=True)
+        records, sample = latest, {**sample, "records_sha256": fingerprint(latest)}
+        write_sample(run, records, sample)
+    return records, sample
+
+
+def load_sample(run, *, dataset, count, seed):
+    """Freeze a uniform sample of distinct evaluable theorems without replacement."""
+    spec = {"version": 1, "dataset": dataset, "count": count, "seed": seed}
     extracted = EXTRACT[dataset]()
-    require_source(extracted, source)
-    population = {key(row): row for row in extracted}
+    require_source(extracted, DATASETS[dataset].source)
+    if (run / "sample.json").is_file():
+        return resume_sample(run, extracted, spec)
+
+    population, excluded = evaluable_targets(extracted)
     if count > len(population):
-        raise ValueError(f"requested {count} distinct targets, but {dataset} has {len(population)} extracted targets")
+        message = (f"requested {count} distinct targets, but {dataset} has {len(population)}. "
+                   "A target needs the same theorem in the HOL Light file and in its paired Isabelle file")
+        if excluded:
+            message += (f". Another {sum(excluded.values())} pairs come from theories in Isabelle's Main "
+                        f"({', '.join(sorted(excluded))}) and cannot be checked in isolation")
+        raise ValueError(message)
     # Request a fixed permutation. random.sample(population, k) can change
     # algorithms when k increases, so two different counts need not nest.
     order = random.Random(seed).sample(sorted(population), len(population))
     parent = None
-    for other, size in sibling_samples(run, dataset, seed):
+    for other, saved in sibling_samples(run, dataset, seed):
+        if saved.get("population") != len(population):
+            continue  # Drawn from another population, so it cannot be a prefix of this one.
         # Preserve a frozen legacy cohort even if it used the old sampler.
-        previous, saved = load_sample(other, dataset=dataset, count=size, seed=seed)
+        previous, _ = read_sample(other, {**spec, "count": saved["count"]})
         prefix = list(map(key, previous))
-        if saved["population"] == len(population) and all(item in population for item in prefix):
+        if all(item in population for item in prefix):
             seen = set(prefix)
             order = prefix + [item for item in order if item not in seen]
             parent = other.name
@@ -83,9 +133,9 @@ def load_sample(run, *, dataset, count, seed):
     records = [population[identity] for identity in order[:count]]
     sample = {**spec, "population": len(population), "records_sha256": fingerprint(records),
               "sampling": "nested_v1", "parent_sample": parent}
-    temporary = write_jsonl(inputs.with_suffix(".jsonl.tmp"), records)
-    replace_file(temporary, inputs)
-    write_json(manifest, sample)
+    if excluded:
+        sample["excluded"] = excluded
+    write_sample(run, records, sample)
     return records, sample
 
 
@@ -144,9 +194,10 @@ def run(args):
                 raise ValueError("verification outcomes do not match the saved sample")
     except KeyboardInterrupt:
         status, error = 130, "Interrupted. Reuse this seed to resume."
-    except (ImportError, OSError, ValueError, RuntimeError) as exc:
-        description = str(exc).partition("\n")[0][:500]
-        status, error = 1, f"{type(exc).__name__}. {description}"
+    except Exception as exc:
+        if not isinstance(exc, (ImportError, OSError, ValueError, RuntimeError)):
+            traceback.print_exc()  # Not a setup or input problem. Keep the full trace.
+        status, error = 1, stop_reason(exc)
     if error and summary_path.exists():
         # A failed invocation must not replace an earlier completed report.
         summary_path = summary_path.with_name(summary_path.stem + "-stopped.md")
@@ -173,7 +224,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=DATASETS, required=True)
-    parser.add_argument("--count", type=int, default=50, help="Number of distinct extracted targets")
+    parser.add_argument("--count", type=int, default=50, help="Number of distinct evaluable targets")
     parser.add_argument("--seed", type=int, help="Sampling seed. A seed is generated and saved when omitted.")
     parser.add_argument("--expected-root", help=f"Lab repo {LAB_REPO_ROOT}")
     parser.add_argument("--config", help="Native Isabelle2026 JSON config")

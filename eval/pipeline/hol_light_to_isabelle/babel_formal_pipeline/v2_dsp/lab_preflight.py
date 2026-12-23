@@ -15,8 +15,9 @@ from ..preflight_storage import ReportStorage, excerpt, write_json, write_bytes
 from ..common import fingerprint, key, latest_records, repo_path, validate_layout
 from .acceptance import (FIXTURE, PreparedNative, dataset_cases, proof_cases, run_fixture, run_proof_case)
 from .checker import CHECKER_VERSION, Checker
-from .native_search import NativeFailure, NativeSearch, inherits_core_set, resolve_imports
-from .parallel import (add_parallel_arguments, parallel_options, plan_parallel, completed_jobs, prepare_dependencies)
+from .native_search import AFP_SESSIONS, NativeFailure, inherited_by_main, inherited_message, resolve_imports
+from .parallel import (add_parallel_arguments, parallel_options, plan_parallel, completed_jobs, needs_import_heaps,
+                       prepare_adapter)
 from ..theory_context import validate_context
 from .runtime import DspConfig, NATIVE_DIR, hash_file
 from .import_cache import prepare_import_parents
@@ -111,8 +112,7 @@ def dependency_plan(records, config):
     for row in records:
         context = validate_context(row)
         _, resolution = resolve_imports(context.prefix, config, theory_name=context.theory_name)
-        external = sorted(set(resolution["session_dependencies"]) &
-                          {"Triangle", "Cayley_Hamilton", "Pratt_Certificate", "FOL_Compactness"})
+        external = sorted(AFP_SESSIONS.intersection(resolution["session_dependencies"]))
         required.update(external)
         identity = row["source"] + "/" + row["topic"]
         topic = topics.setdefault(identity, {"theory_name": context.theory_name, **resolution,
@@ -120,12 +120,12 @@ def dependency_plan(records, config):
         topic["targets"].append(row["target_key"])
         # This is a known incompatibility, never an exclusion or a successful check.
         # The native ancestor check remains the authoritative gate for every target.
-        if inherits_core_set(config, context.theory_name):
+        if inherited_by_main(context.theory_name):
             inherited.append(key(row))
     return {"required_afp_sessions": sorted(required), "session_roots": list(config.session_roots),
             "known_inherited_targets": inherited, "topics": topics,
             "guidance": "Install the AFP release matching Isabelle2026 and supply its thys root; "
-                        "keep base_session HOL. Core Set targets remain ineligible in this parent, "
+                        "keep base_session HOL. Targets from theories in Main remain ineligible, "
                         "stay in the reported cohort and cannot count as isolated proof successes."}
 
 
@@ -297,7 +297,7 @@ def snapshot_infrastructure(parent: Path, report: Report):
 
 def run_lab_preflight(*, config_path, records, scope, selection_issues=(), output_root=DEFAULT_REPORT_ROOT, afp_root=None,
                       workers=1, threads_per_worker=None, memory_per_worker_gb=4.0,
-                      controls_override=None, extra_proof_cases=(), warm_dependencies=False,
+                      controls_override=None, extra_proof_cases=(),
                       resume_from=None, dependency_jobs=None, dependency_threads=None,
                       include_fixture=True, include_dataset_cases=True, include_contexts=True):
     scope = {**scope, "context_checks_requested": include_contexts}
@@ -306,7 +306,7 @@ def run_lab_preflight(*, config_path, records, scope, selection_issues=(), outpu
     config = backend = parent = plan = None
     unavailable_targets = set()
     import_parents = None
-    cache_imports = any(row.get("source") in {"hol-most-match", "hundred-theorems"} for row in records)
+    cache_imports = needs_import_heaps(records)
     reusable = {}
     interrupted = False
     def run(name, domain, fn, *, blocked=None):
@@ -337,8 +337,6 @@ def run_lab_preflight(*, config_path, records, scope, selection_issues=(), outpu
             pending.append(("import_heaps", "setup"))
         if include_fixture:
             pending.append(("native_fixture", "backend"))
-        if workers > 1 or warm_dependencies:
-            pending.insert(2, ("dependencies", "setup"))
         pending += [(c.name, "backend") for c in controls] + [(c.name, "dataset_proof") for c in proofs]
         pending += [(name, "context") for name, _ in context_jobs]
         report.data["planned_checks"] = [dict(name=n, domain=d) for n, d in pending]
@@ -368,14 +366,10 @@ def run_lab_preflight(*, config_path, records, scope, selection_issues=(), outpu
             shutil.copyfile(NATIVE_DIR / "release_sources.json", report.work_path / "release_sources.json")
             return {"ok": True, "backend_fingerprint": backend["backend_fingerprint"], "backend_file": "metadata.json", "backend_key": "backend.json"}
         setup = run("metadata", "setup", metadata)
-        if workers > 1 or warm_dependencies:
-            dependency_check = run("dependencies", "setup", lambda: prepare_dependencies(config, records, plan,
-                directory=report.work_path / "dependencies"), blocked=None if setup["ok"] else "metadata/setup failed")
-            setup = {"ok": setup["ok"] and dependency_check["ok"]}
         def infrastructure():
             nonlocal parent
             try:
-                parent = NativeSearch(config).infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+                parent = prepare_adapter(config, backend, plan, directory=report.work_path / "base_session")
             except NativeFailure as exc:
                 log = exc.details.get("build_log_path")
                 if log and Path(log).parent.is_dir():
@@ -395,7 +389,8 @@ def run_lab_preflight(*, config_path, records, scope, selection_issues=(), outpu
                 report.data["import_heaps"] = payload
                 return payload
             built = run("import_heaps", "setup", imports, blocked=blocked)
-            if not built["ok"]:
+            # A partial failure blocks only the contexts that need the missing heaps.
+            if not built["ok"] and import_parents is None:
                 blocked = "original-import heaps unavailable; see import_heaps diagnostics"
         if include_fixture:
             run("native_fixture", "backend", lambda: run_fixture(config, parent, report.work_path / "fixture"), blocked=blocked)
@@ -409,8 +404,8 @@ def run_lab_preflight(*, config_path, records, scope, selection_issues=(), outpu
                 if key(row) in unavailable_targets:
                     payload = {"ok": False, "unavailable_context": True, "target": key(row),
                         "failure_category": "inherited_target_theory",
-                        "error": "Core Set is already inherited by the HOL parent; an isolated target context "
-                                 "is unavailable. Installing AFP does not change this restriction."}
+                        "error": inherited_message(validate_context(row).theory_name)
+                                 + ". Installing AFP does not change this restriction."}
                 elif blocked:
                     payload = {"ok": False, "target": key(row), "error": blocked}
                 else:

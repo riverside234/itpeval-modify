@@ -101,7 +101,7 @@ full masked template.
 
 The native Isabelle2026 backend is in `v2_dsp/`. Saved Drafts and direct HOL Light
 proofs are supported. Both DSP backends use one checked-completion stage, with no
-separate replay. See [native setup and all-262-context preflight](v2_dsp/README.md).
+separate replay. See [native setup and full preflight](v2_dsp/README.md).
 Use the `v2_dsp_2026.example.json` or existing `v2_dsp_2026.local.json` config.
 `--dry-run` previews prompts; `--skip-sketch` checks saved Sketches without LLM calls.
 

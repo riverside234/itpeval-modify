@@ -8,10 +8,9 @@ import unittest
 
 from eval.pipeline.hol_light_to_isabelle.context_helpers.context import prepare_selection
 from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import ContextConfig
-from eval.pipeline.hol_light_to_isabelle.context_helpers.dependencies import source_packages, walk
+from eval.pipeline.hol_light_to_isabelle.context_helpers.dependencies import References, walk
 from eval.pipeline.hol_light_to_isabelle.context_helpers.source_index import SourceIndex, SourceView
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.common import repo_path, sha256
-from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import source_snippets
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records
 
 
@@ -63,8 +62,7 @@ class OrderedLoadTests(unittest.TestCase):
         index = SourceIndex(root_text, self.config)
         root = index.bindings["ROOT_FACT"][0]
         quote = chr(96)
-        view = SourceView(index, root, "root.ml", "root_masked.ml", sha256(root_text), "",
-                          source_snippets(f"let ROOT_FACT = {quote}T{quote};;\n"))
+        view = SourceView(index, root, "root.ml", sha256(root_text))
         cfg = replace(self.config, dependency_depth=3)
         helpers, _, report, _ = walk(view, cfg)
         self.assertEqual([(item.binding.name, item.binding.statement) for item in helpers],
@@ -81,12 +79,13 @@ class OrderedLoadTests(unittest.TestCase):
                             for edge in report["edges"]))
         self.assertTrue(any(edge.get("alias_chain") == ["CAPTURED_ALIAS"] and edge["cross_file"]
                             for edge in report["edges"]))
-        _, _, packages = source_packages(view, helpers, report)
-        reference = "\n".join(snippet.text for _, snippet, _ in packages)
-        self.assertIn(f"let BASE_RULE = {quote}T{quote};;", reference)
-        self.assertNotIn("PROOF_CODE", reference)
-        self.assertNotIn("LATE_RULE", reference)
-        self.assertTrue(all(snippet.origin and not required for _, snippet, required in packages))
+        references = References(view)
+        found = [references.find(helper) for helper in helpers]
+        text = "\n".join(snippet.text for snippet, _ in found)
+        self.assertIn(f"let BASE_RULE = {quote}T{quote};;", text)
+        self.assertNotIn("PROOF_CODE", text)
+        self.assertNotIn("LATE_RULE", text)
+        self.assertTrue(all(snippet.origin and not required for snippet, required in found))
 
         disabled, _, off, _ = walk(view, replace(cfg, cross_file=False, source_load_manifest="missing.json"))
         self.assertFalse(disabled)
@@ -110,18 +109,18 @@ class OrderedLoadTests(unittest.TestCase):
                 "let SAVED_RULE = SHARED_BINDING;;\n"
                 'loads "first.ml";;\n' + theorem("ROOT_FACT", "T", "USE [SAVED_RULE; SHARED_BINDING]"))
         index = SourceIndex(text, self.config)
-        view = SourceView(index, index.bindings["ROOT_FACT"][0], "root.ml", "", sha256(text), "", ())
+        view = SourceView(index, index.bindings["ROOT_FACT"][0], "root.ml", sha256(text))
         helpers, _, report, _ = walk(view, self.config)
         self.assertEqual([item.binding.statement for item in helpers], ["Q", "P"])
         self.assertEqual([event["status"] for event in report["loads"]], ["loaded"] * 3)
 
-    def test_dataset_uses_nested_masked_snapshot_with_original_oracle(self):
+    def test_dataset_follows_nested_loads_with_the_original_oracle(self):
         raw = extract_records(topic="Polytope", target_key="Krein_Milman_Minkowski")[0]
         row, report = prepare_selection(raw, ContextConfig(cross_file=True)).render()
         helper = next(node for node in report["dependency_graph"]["nodes"] if node["name"] == "CONVEX_CONVEX_HULL")
         self.assertEqual(helper["load_chain"], ["Multivariate/paths.ml", "Multivariate/convex.ml"])
         self.assertEqual(helper["selection"], "selected")
-        self.assertTrue(helper["reference_path"].endswith("/stmts/hol-light/convex.ml"))
+        self.assertTrue(helper["source_path"].endswith("/proofs/hol-light/convex.ml"))
         self.assertIn("let CONVEX_CONVEX_HULL =", row["hol_light_reference_context"])
         self.assertNotIn("let CONVEX_CONVEX_HULL = prove", row["hol_light_reference_context"])
         self.assertEqual(row["metadata"]["context_experiment"]["arm"], "context-cross-file")

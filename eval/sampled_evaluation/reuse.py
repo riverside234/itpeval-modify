@@ -12,7 +12,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.generate_s
     completed_generation, sketch_identity,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import (
-    normalize_sketch, validate_artifacts,
+    normalize_proof, validate_artifacts,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.prove import verification_identity
 from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import MODE
@@ -31,8 +31,8 @@ def sibling_samples(run, dataset, seed):
         if (saved.get("version") == 1 and saved.get("dataset") == dataset
                 and saved.get("seed") == seed and type(count) is int and count > 0
                 and path.name == f"n{count}-seed-{seed}"):
-            candidates.append((path, count))
-    return sorted(candidates, key=lambda item: -item[1])
+            candidates.append((path, saved))
+    return sorted(candidates, key=lambda item: -item[1]["count"])
 
 
 def rows(path):
@@ -61,8 +61,8 @@ def finished(row):
     # freeze transport, toolchain or malformed-input failures into new runs.
     if row.get("verified") is not False or not row.get("native_search"):
         return False
-    transient = {"worker_failure", "toolchain_error", "protocol_error", "import_error",
-                 "capability_error", "context_error", "input_error"}
+    transient = {"worker_failure", "toolchain_error", "protocol_error", "import_error", "import_build_error",
+                 "resource_error", "capability_error", "context_error", "input_error"}
     if row.get("failure_category") in transient:
         return False
     return not any(a.get("stage") == "generation" or a.get("failure_category") in transient
@@ -130,7 +130,7 @@ class SampleCache:
                     continue
                 validate_artifacts([row], MODE)
                 if not row.get("sketch_error"):
-                    normalize_sketch(row["isabelle_sketch"])
+                    normalize_proof(row["isabelle_sketch"], allow_hammer=True)
                 found[target] = public_record(row)
             sketches.update(found)
             self.sketch_sources.update(dict.fromkeys(found, folder))

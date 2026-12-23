@@ -138,7 +138,7 @@ def mask_reference(content: str) -> str:
                 cursor += 1
             if cursor+1 < len(phrase) and phrase[cursor].text == "(" and phrase[cursor+1].kind == "term":
                 statements.append(phrase[cursor+1].text)
-        reference = "\\n".join(
+        reference = "\n".join(
             f"let V2_MASKED_HELPER_{number}_{i} = {statement};;"
             for i,statement in enumerate(statements))
         if not reference:

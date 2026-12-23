@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from ..common import RESULTS_DIR, repo_path
-from .input_contract import clean_record, envelope, input_metadata, mode_of, normalize_sketch, validate_artifacts
+from .input_contract import clean_record, envelope, input_metadata, mode_of, normalize_proof, validate_artifacts
 from .pisa_context import prepare_context
 from .runtime import DspConfig, PisaFailure, run_job
 
@@ -57,7 +57,7 @@ class Checker:
             if record.get("input_error") or record.get("sketch_error"):
                 raise PisaFailure(record.get("failure_category") or "sketch_error", record.get("input_error") or record["sketch_error"])
             result.update(input_metadata(record, mode))
-            sketch = normalize_sketch(record.get("isabelle_sketch", ""))
+            sketch = normalize_proof(record.get("isabelle_sketch", ""), allow_hammer=True)
             context, preamble, imports = prepare_context(record, self.config)
             stage = "toolchain_error"
             result["backend_metadata"] = backend_metadata or self.config.metadata()

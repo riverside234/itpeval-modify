@@ -6,7 +6,7 @@
   "max_source_phrases": 12000,
   "max_import_files": 16,
   "max_import_chars": 256000,
-  "max_fact_candidates": 24,
+  "max_fact_candidates": 16,
   "max_prompt_chars": 100000,
   "max_helper_proof_chars": 12000,
   "max_total_helper_proof_chars": 32000,
