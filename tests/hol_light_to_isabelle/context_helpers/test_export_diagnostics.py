@@ -1,0 +1,72 @@
+"""Extract compact, shareable diagnostics from saved verification results."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import read_jsonl, repo_path, write_jsonl
+from eval.sampled_evaluation import export_diagnostics as module
+
+
+def step(mode, success, command, error="", **extra):
+    return {"mode": mode, "success": success, "line": "2", "command": command, "error": error, **extra}
+
+
+def saved_record(name, *, verified):
+    return {
+        "source": "hundred-theorems", "theorem_id": 98, "topic": "098_bertrand", "target_key": name,
+        "sample_idx": 0, "verified": verified, "isabelle_statement": f'lemma {name}: "0 < k"',
+        "hol_light_proof": "ARITH_TAC", "isabelle_sketch": 'proof -\n  have "0 < (2::nat)" by ring\nqed',
+        "isabelle_prompt_context": "lemma known: True", "backend_metadata": {"heaps": "x" * 10000},
+        "workdir": "/data/lab/user/work", "failure_category": None if verified else "timeout",
+        "verify_error": "" if verified else 'failed in "/data/lab/user/work/DSP_Driver.thy"',
+        "failed_obligation": None if verified else {"goal_diagnostic": "0 < 2 / 3 \\<and> a/b/c"},
+        "step_results": [
+            step("search", True, "proof -"),
+            step("search", False, "by ring", 'Undefined method: "ring"'),
+            step("heuristic", False, "by simp", "g" * 5000),
+            step("hammer", False, "sledgehammer", "Timeout", timeout_scope="hammer"),
+        ],
+    }
+
+
+class DiagnosticsExportTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=repo_path("."))
+        self.addCleanup(temporary.cleanup)
+        self.run = Path(temporary.name) / "hundred-theorems/context_helpers/sampled/n2-seed-1/expand"
+        self.verified = write_jsonl(self.run / "verified.jsonl", [
+            saved_record("bad", verified=False), saved_record("good", verified=True)])
+        self.output = Path(temporary.name) / "out/diagnostics.jsonl"
+
+    def test_keeps_failure_evidence_without_metadata_or_paths(self):
+        module.export_diagnostics(self.verified, self.output)
+        text = self.output.read_text(encoding="utf-8")
+        self.assertNotIn("backend_metadata", text)
+        self.assertNotIn("/data/lab", text)
+        bad, good = read_jsonl(self.output)
+        self.assertEqual([s["mode"] for s in bad["failed_steps"]], ["search", "heuristic", "hammer"])
+        self.assertLess(len(bad["failed_steps"][1]["error"]), 500)
+        self.assertIn("DSP_Driver.thy", bad["error"])
+        self.assertEqual(bad["failed_obligation"]["goal_diagnostic"], "0 < 2 / 3 \\<and> a/b/c")
+        self.assertEqual(bad["isabelle_references"], "lemma known: True")
+        self.assertEqual([s["command"] for s in good["failed_steps"]], ["by ring"])
+        self.assertNotIn("hol_light_proof", good)
+        self.assertIn("isabelle_sketch", good)
+
+    def test_failed_only(self):
+        _, rows = module.export_diagnostics(self.verified, self.output, failed_only=True)
+        self.assertEqual([row["target"][3] for row in rows], ["bad"])
+
+    def test_default_name_and_ignored_output(self):
+        self.assertEqual(module.default_output(self.verified),
+                         repo_path("eval-res/failure/hundred-theorems-n2-seed-1-expand-diagnostics.jsonl"))
+        with patch.object(module, "is_ignored", return_value=True):
+            with self.assertRaisesRegex(ValueError, "git ignores"):
+                module.export_diagnostics(self.verified, self.output)
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
