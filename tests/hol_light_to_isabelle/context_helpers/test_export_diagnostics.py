@@ -1,5 +1,7 @@
 """Extract compact, shareable diagnostics from saved verification results."""
 
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +20,7 @@ def saved_record(name, *, verified):
         "source": "hundred-theorems", "theorem_id": 98, "topic": "098_bertrand", "target_key": name,
         "sample_idx": 0, "verified": verified, "isabelle_statement": f'lemma {name}: "0 < k"',
         "hol_light_proof": "ARITH_TAC", "isabelle_sketch": 'proof -\n  have "0 < (2::nat)" by ring\nqed',
+        "source_helper_bundle": {"helpers": [{"name": "HELPER", "statement": "0 < 1", "proof": "HELPER_PROOF_TAC"}]},
         "isabelle_prompt_context": "lemma known: True", "backend_metadata": {"heaps": "x" * 10000},
         "workdir": "/data/lab/user/work", "failure_category": None if verified else "timeout",
         "verify_error": "" if verified else 'failed in "/data/lab/user/work/DSP_Driver.thy"',
@@ -54,6 +57,35 @@ class DiagnosticsExportTests(unittest.TestCase):
         self.assertEqual([s["command"] for s in good["failed_steps"]], ["by ring"])
         self.assertNotIn("hol_light_proof", good)
         self.assertIn("isabelle_sketch", good)
+
+    def test_adds_helper_statements_and_the_usage_of_the_same_result(self):
+        targets = [row["target"] for row in module.export_diagnostics(self.verified, self.output)[1]]
+        write_jsonl(self.run / "outcomes.jsonl", [
+            {"target": targets[0], "verified": False, "failure_category": "timeout", "input_tokens": 7, "sketch_s": None},
+            {"target": targets[1], "verified": False, "failure_category": "timeout", "input_tokens": 9}])
+        _, (bad, good) = module.export_diagnostics(self.verified, self.output)
+        self.assertEqual({"input_tokens": 7}, bad["usage"])
+        self.assertNotIn("usage", good)  # An outcome of an earlier invocation.
+        self.assertEqual([{"name": "HELPER", "statement": "0 < 1"}], bad["helper_lemmas"])
+        self.assertNotIn("HELPER_PROOF_TAC", self.output.read_text(encoding="utf-8"))
+        self.assertNotIn("helper_lemmas", good)
+
+    def test_warns_about_an_unfinished_run(self):
+        for count, warned in ((3, True), (2, False)):
+            (self.run.parent / "sample.json").write_text(f'{{"count": {count}}}', encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as printed:
+                module.export_diagnostics(self.verified, self.output)
+            self.assertEqual(warned, "only 2 of 3" in printed.getvalue())
+
+    def test_names_a_run_by_its_options(self):
+        options = dict(dataset="hundred-theorems", count=100, seed=42)
+        for extra, folder in (({}, "expand"), ({"experiment": "itpeval"}, "itpeval"),
+                              ({"model": "claude-sonnet-5-5"}, "expand-claude-sonnet-5-5")):
+            path = module.run_results(**options, **extra)
+            self.assertEqual(("n100-seed-42", folder, "verified.jsonl"), path.parts[-3:])
+            self.assertEqual(f"hundred-theorems-n100-seed-42-{folder}-diagnostics.jsonl", module.default_output(path).name)
+        with self.assertRaisesRegex(ValueError, "no results in"):
+            module.export_diagnostics(self.run / "missing/verified.jsonl", self.output)
 
     def test_failed_only(self):
         _, rows = module.export_diagnostics(self.verified, self.output, failed_only=True)

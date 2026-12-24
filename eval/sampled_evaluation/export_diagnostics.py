@@ -1,10 +1,12 @@
-"""Extract the evidence for prompt work from verified.jsonl into a small tracked file.
+"""Extract the evidence for prompt work from a sampled run into a small tracked file.
 
-    python -m eval.sampled_evaluation.export_diagnostics --verified "$RUN/verified.jsonl"
+    python -m eval.sampled_evaluation.export_diagnostics --count 100 --seed 42
 
-The export has one JSON line per target. Every target keeps its Sketch and the
-Sketch commands that failed. Failed targets also keep the source proof, the
-Isabelle references from the prompt, the open goal and each search attempt.
+Name the run with the options that started it, or give its verified.jsonl with
+--verified. The export has one JSON line per target. Every target keeps its
+Sketch, the Sketch commands that failed, its tokens and its times. Failed
+targets also keep the source proof, the helper lemmas and Isabelle references
+from the prompt, the open goal and each search attempt.
 Backend metadata, hashes, theory templates and successful steps are left out,
 and absolute folder paths are removed.
 """
@@ -18,12 +20,20 @@ import re
 import subprocess
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import key, repo_path, write_jsonl
+from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import context_arm
+from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DATASETS
+from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import BUNDLE_FIELD
+
+from .draft import draft_arm
+from .reuse import rows
+from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, ITPEVAL_ARM, MODELS, results_folder
 
 DEFAULT_DIR = "eval-res/failure"
 STATEMENT_FIELDS = ("isabelle_statement", "isabelle_proof_prefix", "hol_light_statement")
 RESULT_FIELDS = ("sketch_prompt_version", "sketch_error", "failure_category", "isabelle_sketch",
                  "isabelle_translation", "search_summary", "verify_duration_seconds")
 FAILURE_FIELDS = ("hol_light_proof", "draft", "failed_obligation", "proof_completion")
+USAGE_FIELDS = ("input_tokens", "cached_tokens", "output_tokens", "sketch_s", "translation_s", "verify_s")
 STEP_FIELDS = ("mode", "line", "source_state", "duration_seconds", "timeout_scope", "repair_reason", "command")
 COMMAND_CHARS = 2000
 ERROR_CHARS = 3000
@@ -60,12 +70,18 @@ def _failed_steps(record):
     return steps
 
 
-def diagnostic(record):
+def diagnostic(record, outcome=None):
     verified = record.get("verified") is True
     fields = STATEMENT_FIELDS + RESULT_FIELDS + (() if verified else FAILURE_FIELDS)
     result = {"target": list(key(record)), "sample_idx": record.get("sample_idx", 0), "verified": verified}
     result.update((name, record[name]) for name in fields if record.get(name) not in (None, "", [], {}))
+    # outcomes.jsonl is written last, so a resumed run can still hold the outcomes of its previous invocation.
+    if outcome and all(outcome.get(name) == record.get(name) for name in ("verified", "failure_category")):
+        result["usage"] = {name: outcome[name] for name in USAGE_FIELDS if outcome.get(name) is not None}
     if not verified:
+        helpers = (record.get(BUNDLE_FIELD) or {}).get("helpers")
+        if helpers:  # Their proofs are in the dataset.
+            result["helper_lemmas"] = [{name: helper[name] for name in ("name", "statement")} for helper in helpers]
         references = record.get("isabelle_prompt_context")
         if references:
             result["isabelle_references"] = references
@@ -75,6 +91,20 @@ def diagnostic(record):
             result["sketch_response_content"] = record["sketch_response_content"]
     result["failed_steps"] = _failed_steps(record)
     return _without_paths(result)
+
+
+def run_results(*, dataset, count, seed, experiment="sketch", model=DEFAULT_DRAFT_MODEL):
+    """The verified.jsonl of the run that these options of eval.sampled_evaluation.run started."""
+    context = context_arm(mode="expand", native=False, cross_file=False)
+    arm = {"sketch": context, "draft": draft_arm(context), "itpeval": ITPEVAL_ARM}[experiment]
+    return repo_path(Path(DATASETS[dataset].results_dir) / "context_helpers" / "sampled" / f"n{count}-seed-{seed}"
+                     / results_folder(arm, model) / "verified.jsonl")
+
+
+def sample_size(verified):
+    """The number of targets in the run's sample, or None for a file outside a sampled run."""
+    manifest = next((folder / "sample.json" for folder in verified.parents if (folder / "sample.json").is_file()), None)
+    return json.loads(manifest.read_text(encoding="utf-8")).get("count") if manifest else None
 
 
 def default_output(verified):
@@ -104,32 +134,45 @@ def export_diagnostics(verified_path, output_path=None, *, failed_only=False):
         raise ValueError("the output must differ from verified.jsonl")
     if is_ignored(output):
         raise ValueError(f"git ignores {output}. Choose a tracked folder such as {DEFAULT_DIR}")
-    rows = []
+    if not verified.is_file():
+        raise ValueError(f"no results in {verified}. Run this on the computer that holds the run, with its options")
+    outcomes = {tuple(row["target"]): row for row in rows(verified.with_name("outcomes.jsonl"))}
+    exported, found = [], 0
     # Each saved row can hold megabytes of backend metadata, so keep one at a time.
-    with verified.open(encoding="utf-8") as stream:
-        for line in stream:
-            if line.strip():
-                record = json.loads(line)
-                if not (failed_only and record.get("verified") is True):
-                    rows.append(diagnostic(record))
-    if not rows:
+    for record in rows(verified):
+        found += 1
+        if not (failed_only and record.get("verified") is True):
+            exported.append(diagnostic(record, outcomes.get(key(record))))
+    if not exported:
         raise ValueError(f"no matching results in {verified}")
-    write_jsonl(output, rows)
-    return output, rows
+    write_jsonl(output, exported)
+    expected = sample_size(verified)
+    if expected is not None and found < expected:
+        print(f"WARNING: only {found} of {expected} targets have results. Export again after the run finishes", flush=True)
+    return output, exported
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--verified", required=True, help="Completed evaluation's verified.jsonl")
+    parser.add_argument("--verified", help="A run's verified.jsonl, instead of the options that name the run")
+    parser.add_argument("--dataset", choices=DATASETS, default="hundred-theorems", help="Default: %(default)s")
+    parser.add_argument("--count", type=int, help="The run's --count")
+    parser.add_argument("--seed", type=int, help="The run's --seed")
+    parser.add_argument("--experiment", choices=EXPERIMENTS, default="sketch", help="Default: %(default)s")
+    parser.add_argument("--model", choices=MODELS, default=DEFAULT_DRAFT_MODEL, help="Default: %(default)s")
     parser.add_argument("--output", help=f"Output JSONL that git tracks (default: named after the run in {DEFAULT_DIR})")
     parser.add_argument("--failed-only", action="store_true", help="Leave out the verified targets")
     args = parser.parse_args()
+    if not args.verified and (args.count is None or args.seed is None):
+        parser.error("give --count and --seed of the run, or --verified")
     try:
-        output, rows = export_diagnostics(args.verified, args.output, failed_only=args.failed_only)
+        verified = args.verified or run_results(dataset=args.dataset, count=args.count, seed=args.seed,
+                                                experiment=args.experiment, model=args.model)
+        output, exported = export_diagnostics(verified, args.output, failed_only=args.failed_only)
     except (KeyError, OSError, ValueError) as exc:
         parser.error(str(exc))
-    failed = sum(not row["verified"] for row in rows)
-    print(f"Exported {len(rows)} targets ({failed} failed) to {output} ({output.stat().st_size / 1024:.0f} KB)")
+    failed = sum(not row["verified"] for row in exported)
+    print(f"Exported {len(exported)} targets ({failed} failed) to {output} ({output.stat().st_size / 1024:.0f} KB)")
 
 
 if __name__ == "__main__":

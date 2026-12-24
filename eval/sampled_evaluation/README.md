@@ -190,8 +190,21 @@ or Unicode symbols. A theory without any theorem fails.
 such check. `itpeval/verified.jsonl` holds each `isabelle_translation` beside the
 reference `isabelle_statement`, so that you can compare the two. In the other
 experiments Isabelle always checks the reference theorem itself.
-`python -m eval.sampled_evaluation.export_diagnostics --verified FILE` writes
-these fields to a small file under `eval-res/failure/` for sharing through git.
+The export below keeps both.
+
+## Export a run
+
+`eval/results/` is not in git. This writes the useful part of a run to a small
+file under `eval-res/failure/`, which is:
+
+~~~bash
+python -m eval.sampled_evaluation.export_diagnostics --count 100 --seed 42
+~~~
+
+Add the `--dataset`, `--experiment` and `--model` of the run if they differ from
+the defaults (`hundred-theorems`, `sketch`, `gpt-6.1-terra`). For any other run,
+such as one with `--proof-completion`, give its file with `--verified FILE`. A
+warning says when the run has not finished. `--failed-only` leaves out the passes.
 
 ## Schedule and reports
 
