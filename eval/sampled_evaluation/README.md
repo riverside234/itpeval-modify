@@ -210,6 +210,10 @@ the defaults (`hundred-theorems`, `sketch`, `gpt-6.1-terra`). For any other run,
 such as one with `--proof-completion`, give its file with `--verified FILE`. A
 warning says when the run has not finished. `--failed-only` leaves out the passes.
 
+After `--count 100`, a run with `--count 180` and the same seed holds all 180
+results, so export only that one. Targets that were already in a smaller sample
+name it in `earlier_samples`, and the others are new.
+
 ## Schedule and reports
 
 After the shared context checks, Isabelle can start each proof as soon as

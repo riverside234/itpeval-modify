@@ -6,7 +6,8 @@ Name the run with the options that started it, or give its verified.jsonl with
 --verified. The export has one JSON line per target. Every target keeps its
 Sketch, the Sketch commands that failed, its tokens and its times. Failed
 targets also keep the source proof, the helper lemmas and Isabelle references
-from the prompt, the open goal and each search attempt.
+from the prompt, the open goal and each search attempt. A target that was
+already in a smaller sample of the same seed names it in earlier_samples.
 Backend metadata, hashes, theory templates and successful steps are left out,
 and absolute folder paths are removed.
 """
@@ -14,6 +15,7 @@ and absolute folder paths are removed.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 import re
@@ -25,7 +27,7 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DATASET
 from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import BUNDLE_FIELD
 
 from .draft import draft_arm
-from .reuse import rows
+from .reuse import rows, sibling_samples
 from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, ITPEVAL_ARM, MODELS, results_folder
 
 DEFAULT_DIR = "eval-res/failure"
@@ -72,10 +74,12 @@ def _failed_steps(record):
     return steps
 
 
-def diagnostic(record, outcome=None):
+def diagnostic(record, outcome=None, earlier=()):
     verified = record.get("verified") is True
     fields = STATEMENT_FIELDS + RESULT_FIELDS + (() if verified else FAILURE_FIELDS)
     result = {"target": list(key(record)), "sample_idx": record.get("sample_idx", 0), "verified": verified}
+    if earlier:
+        result["earlier_samples"] = list(earlier)
     result.update((name, record[name]) for name in fields if record.get(name) not in (None, "", [], {}))
     # outcomes.jsonl is written last, so a resumed run can still hold the outcomes of its previous invocation.
     if outcome and all(outcome.get(name) == record.get(name) for name in ("verified", "failure_category")):
@@ -103,10 +107,18 @@ def run_results(*, dataset, count, seed, experiment="sketch", model=DEFAULT_DRAF
                      / results_folder(arm, model) / "verified.jsonl")
 
 
-def sample_size(verified):
-    """The number of targets in the run's sample, or None for a file outside a sampled run."""
-    manifest = next((folder / "sample.json" for folder in verified.parents if (folder / "sample.json").is_file()), None)
-    return json.loads(manifest.read_text(encoding="utf-8")).get("count") if manifest else None
+def sample_info(verified):
+    """The size of the run's sample, and the smaller samples of the same seed that already held each target."""
+    run = next((folder for folder in verified.parents if (folder / "sample.json").is_file()), None)
+    earlier = defaultdict(list)
+    if run is None:
+        return None, earlier
+    sample = json.loads((run / "sample.json").read_text(encoding="utf-8"))
+    for folder, other in reversed(sibling_samples(run, sample["dataset"], sample["seed"])):
+        if other["count"] < sample["count"]:
+            for target in {key(row) for row in rows(folder / "records.jsonl")}:
+                earlier[target].append(folder.name)
+    return sample["count"], earlier
 
 
 def default_output(verified):
@@ -139,16 +151,16 @@ def export_diagnostics(verified_path, output_path=None, *, failed_only=False):
     if not verified.is_file():
         raise ValueError(f"no results in {verified}. Run this on the computer that holds the run, with its options")
     outcomes = {tuple(row["target"]): row for row in rows(verified.with_name("outcomes.jsonl"))}
+    expected, earlier = sample_info(verified)
     exported, found = [], 0
     # Each saved row can hold megabytes of backend metadata, so keep one at a time.
     for record in rows(verified):
         found += 1
         if not (failed_only and record.get("verified") is True):
-            exported.append(diagnostic(record, outcomes.get(key(record))))
+            exported.append(diagnostic(record, outcomes.get(key(record)), earlier.get(key(record), ())))
     if not exported:
         raise ValueError(f"no matching results in {verified}")
     write_jsonl(output, exported)
-    expected = sample_size(verified)
     if expected is not None and found < expected:
         print(f"WARNING: only {found} of {expected} targets have results. Export again after the run finishes", flush=True)
     return output, exported
@@ -175,6 +187,10 @@ def main():
         parser.error(str(exc))
     failed = sum(not row["verified"] for row in exported)
     print(f"Exported {len(exported)} targets ({failed} failed) to {output} ({output.stat().st_size / 1024:.0f} KB)")
+    new = [row["verified"] for row in exported if "earlier_samples" not in row]
+    if new and len(new) < len(exported):
+        print(f"{len(exported) - len(new)} targets were already in a smaller sample of this seed. "
+              f"{len(new)} are new ({len(new) - sum(new)} failed)")
 
 
 if __name__ == "__main__":

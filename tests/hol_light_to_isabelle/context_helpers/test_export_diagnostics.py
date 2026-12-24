@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import read_jsonl, repo_path, write_jsonl
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import write_json
 from eval.sampled_evaluation import export_diagnostics as module
 
 
@@ -70,9 +71,21 @@ class DiagnosticsExportTests(unittest.TestCase):
         self.assertNotIn("HELPER_PROOF_TAC", self.output.read_text(encoding="utf-8"))
         self.assertNotIn("helper_lemmas", good)
 
+    def save_sample(self, folder, count, records=()):
+        write_jsonl(folder / "records.jsonl", list(records))
+        write_json(folder / "sample.json", {"version": 1, "dataset": "hundred-theorems", "count": count, "seed": 1})
+
+    def test_marks_the_targets_of_smaller_samples(self):
+        self.save_sample(self.run.parent, 2)
+        self.save_sample(self.run.parent.with_name("n1-seed-1"), 1, [saved_record("bad", verified=False)])
+        self.save_sample(self.run.parent.with_name("n9-seed-1"), 9, [saved_record("good", verified=True)])
+        _, (bad, good) = module.export_diagnostics(self.verified, self.output)
+        self.assertEqual(["n1-seed-1"], bad["earlier_samples"])
+        self.assertNotIn("earlier_samples", good)  # Only a larger sample holds it.
+
     def test_warns_about_an_unfinished_run(self):
         for count, warned in ((3, True), (2, False)):
-            (self.run.parent / "sample.json").write_text(f'{{"count": {count}}}', encoding="utf-8")
+            self.save_sample(self.run.parent, count)
             with redirect_stdout(io.StringIO()) as printed:
                 module.export_diagnostics(self.verified, self.output)
             self.assertEqual(warned, "only 2 of 3" in printed.getvalue())
