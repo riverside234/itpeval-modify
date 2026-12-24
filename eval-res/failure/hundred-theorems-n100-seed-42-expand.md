@@ -2,143 +2,130 @@
 
 [Run summary](../hundred-theorems-n100-seed-42-expand.md)
 
-**39 of 100 targets** did not verify.
+**31 of 100 targets** did not verify.
 
-## Isabelle proof check (Sledgehammer) · `hammer_timeout` (35)
+## Isabelle proof check (Sledgehammer) · `hammer_timeout` (22)
 
 native Sledgehammer timed out
 
-- `098_bertrand_s_postulate/psi_residues_compare_2` (after sketch line 76)
-  - Preceding Sketch command <code>using Asub outside</code>
-  - Open goal <code>sum mangoldt_odd {2..n} = sum mangoldt_odd A</code>
-- `098_bertrand_s_postulate/ln_primefact` (after sketch line 120)
-  - Preceding Sketch command <code>using sub zero</code>
-  - Open goal <code>(\&lt;Sum&gt;d = 1..n. if primepow d \&lt;and&gt; d dvd m then ln (real (aprimedivisor d)) else 0) = (\&lt;Sum&gt;d = 1..m. if primepow d \&lt;and&gt; d dvd m then ln (real (aprimedivisor d)) else 0)</code>
-- `076_fourier_series/Fourier_sum_offset_Dirichlet_kernel_half` (after sketch line 7)
-  - Preceding Sketch command <code>using f periodic absolutely_integrable_mult_Dirichlet_kernel_reflected(1)</code>
-  - Open goal <code>integrable (lebesgue_on {- pi..pi}) (\&lt;lambda&gt;x. Dirichlet_kernel n x * f (t + x))</code>
-- `070_the_perfect_number_theorem/perfect_number_theorem` (after sketch line 51)
-  - Preceding Sketch command <code>using cop2</code>
-  - Open goal <code>sigma (2 ^ r * s) = sigma (2 ^ r) * sigma s</code>
-- `076_fourier_series/has_integral_Fejer_kernel_half` (after sketch line 3)
-  - Preceding Sketch command <code>then show ?thesis</code>
-  - Open goal <code>has_bochner_integral (lebesgue_on {0..pi}) (Fejer_kernel n) (if n = 0 then 0 else pi / 2)</code>
-- `098_bertrand_s_postulate/ln_fact_bounds` (after sketch line 22)
-  - Preceding Sketch command <code>using inpos by (auto intro!: continuous_intros)</code>
-  - Open goal <code>continuous_on {real m..real (Suc m)} (\&lt;lambda&gt;x. x * ln x)</code>
-- `098_bertrand_s_postulate/psi_bounds_sustained_induct` (after sketch line 28)
-  - Preceding Sketch command <code>using z pow_nonneg</code>
-  - Open goal <code>4 / (1 + z) \&lt;le&gt; 4 / (1 + 2 ^ j)</code>
-- `076_fourier_series/orthonormal_partial_sum_diff` (after sketch line 10)
-  - Preceding Sketch command <code>unfolding g_def</code>
-  - Open goal <code>(\&lt;lambda&gt;x. \&lt;Sum&gt;i\&lt;in&gt;I. a i * w i x) square_integrable S</code>
-- `084_morley_s_theorem/Morley` (after sketch line 6)
+- `098_bertrand_s_postulate/psi_residues_compare_2` (after sketch line 20)
+  - Preceding Sketch command <code>using that by (auto simp: S_def primepow_odd_def)</code>
+  - Open goal <code>(\&lt;And&gt;k p. \&lt;lbrakk&gt;1 \&lt;le&gt; k; prime p; d = p ^ (2 * k + 1)\&lt;rbrakk&gt; \&lt;Longrightarrow&gt; thesis) \&lt;Longrightarrow&gt; thesis</code>
+- `076_fourier_series/Fourier_sum_offset_Dirichlet_kernel_half` (after sketch line 41)
+  - Preceding Sketch command <code>using deriv1[of k] cont1[of k]</code>
+  - Open goal <code>LINT x|lebesgue_on {0..pi}. real k * cos (real k * x) = sin (real k * pi)</code>
+- `076_fourier_series/has_integral_Fejer_kernel_half` (after sketch line 33)
+  - Preceding Sketch command <code>using has_integral_Fejer_kernel abs2</code>
+  - Open goal <code>(Fejer_kernel n has_integral (if n = 0 then 0 else pi)) {- pi..pi}</code>
+- `076_fourier_series/orthonormal_partial_sum_diff` (after sketch line 9)
+  - Preceding Sketch command <code>using assms int1 u_def</code>
+  - Open goal <code>u square_integrable S</code>
+- `084_morley_s_theorem/Morley` (after sketch line 5)
   - Preceding Sketch command <code>using assms(1)</code>
-  - Open goal <code>angle_c B A C + angle_c C B A + angle_c A C B = pi \&lt;or&gt; angle_c B A C + angle_c C B A + angle_c A C B = - pi \&lt;or&gt; angle_c B A C + angle_c C B A + angle_c A C B = 5 * pi</code>
-- `098_bertrand_s_postulate/ln_fact_conv_mangoldt` (after sketch line 30)
-  - Preceding Sketch command <code>using subs zeros</code>
-  - Open goal <code>(\&lt;Sum&gt;d = 1..m. if d dvd m then mangoldt d else 0) = (\&lt;Sum&gt;d = 1..n. if d dvd m then mangoldt d else 0)</code>
-- `076_fourier_series/has_integral_Fejer_kernel` (after sketch line 15)
-  - Preceding Sketch command <code>using nz</code>
-  - Open goal <code>((\&lt;lambda&gt;x. sin (real k * x) / real k) has_vector_derivative cos (real k * x)) (at x)</code>
-- `013_polyhedron_formula/Euler_polyhedral_cone` (after sketch line 6)
-  - Preceding Sketch command <code>using assms</code>
-  - Open goal <code>(\&lt;And&gt;H a. \&lt;lbrakk&gt;finite H; S = \&lt;Inter&gt; H; \&lt;And&gt;h. h \&lt;in&gt; H \&lt;Longrightarrow&gt; a h \&lt;noteq&gt; 0 \&lt;and&gt; h = {x. a h \&lt;bullet&gt; x \&lt;le&gt; 0}\&lt;rbrakk&gt; \&lt;Longrightarrow&gt; thesis) \&lt;Longrightarrow&gt; thesis</code>
-- `013_polyhedron_formula/Euler_characterstic_lemma` (after sketch line 19)
-  - Preceding Sketch command <code>using C True h unfolding hyperplane_cell hyperplane_equiv_def</code>
-  - Open goal <code>\&lt;exists&gt;x. C = {y. \&lt;forall&gt;h\&lt;in&gt;insert h A. hyperplane_side h x = hyperplane_side h y}</code>
-- `076_fourier_series/square_integrable_trigonometric_set` (after sketch line 3)
-  - Preceding Sketch command <code>unfolding trigonometric_set_def</code>
-  - Open goal <code>continuous_on {- pi..pi} (if i = 0 then \&lt;lambda&gt;x. 1 / sqrt (2 * pi) else if odd i then \&lt;lambda&gt;x. sin (real (Suc (i div 2)) * x) / sqrt pi else (\&lt;lambda&gt;x. cos (real i / 2 * x) / sqrt pi))</code>
-- `013_polyhedron_formula/hyperplane_cell_singleton` (after sketch line 31)
-  - Preceding Sketch command <code>using point[where t=b]</code>
-  - Open goal <code>{y. hyperplane_equiv {(a, b)} ((b / (a \&lt;bullet&gt; a)) *\&lt;^sub&gt;R a) y} = {y. a \&lt;bullet&gt; y = b}</code>
-- `005_the_prime_number_theorem/analytic_zeta_derivdiff` (after sketch line 40)
-  - Preceding Sketch command <code>using pa unfolding U_def</code>
-  - Open goal <code>open {z. 0 &lt; Re z \&lt;and&gt; 1 + (z - 1) * p z \&lt;noteq&gt; 0}</code>
-- `076_fourier_series/Fourier_sum_limit_Fejer_kernel_half` (after sketch line 29)
-  - Preceding Sketch command <code>using a</code>
-  - Open goal <code>(\&lt;lambda&gt;m. A m - l + l) \&lt;longlonglongrightarrow&gt; 0 + l</code>
-- `098_bertrand_s_postulate/psi_bounds_induct` (after sketch line 7)
-  - Preceding Sketch command <code>have mangoldt_pos: "0 \&lt;le&gt; mangoldt d" for d :: nat</code>
-  - Open goal <code>0 \&lt;le&gt; mangoldt d</code>
-- `076_fourier_series/integral_tweak_ends` (after sketch line 12)
-  - Preceding Sketch command <code>have h1: "h \&lt;le&gt; (b - a) / 2"</code>
-  - Open goal <code>h \&lt;le&gt; (b - a) / 2</code>
-- `076_fourier_series/simple_Fourier_convergence_periodic` (after sketch line 16)
-  - Preceding Sketch command <code>have ae0: "AE x in lebesgue_on {-pi..pi}. x \&lt;noteq&gt; (0::real)"</code>
-  - Open goal <code>AE x in lebesgue_on {- pi..pi}. x \&lt;noteq&gt; 0</code>
-- `076_fourier_series/Weierstrass_trig_polynomial` (after sketch line 7)
-  - Preceding Sketch command <code>unfolding T_def</code>
-  - Open goal <code>(\&lt;lambda&gt;x. c) \&lt;in&gt; {h. \&lt;exists&gt;n a b. h = (\&lt;lambda&gt;x. \&lt;Sum&gt;k\&lt;le&gt;n. a k * sin (real k * x) + b k * cos (real k * x))}</code>
-- `036_brouwer_fixed_point_theorem/retract_of_homotopically_trivial_null` (after sketch line 21)
-  - Preceding Sketch command <code>using hc rcont rmap rmap'</code>
+  - Open goal <code>angle_c B A C + angle_c C B A + angle_c A C B = pi \&lt;or&gt; angle_c B A C + angle_c C B A + angle_c A C B = - pi</code>
+- `098_bertrand_s_postulate/ln_fact_conv_mangoldt` (after sketch line 71)
+  - Preceding Sketch command <code>using ln_fact[of n] sum1 by simp</code>
+  - Open goal <code>ln (fact n) = (\&lt;Sum&gt;m = 1..n. \&lt;Sum&gt;d = 1..n. if d dvd m then mangoldt d else 0) open type: 'a (the target does not have it)</code>
+- `076_fourier_series/has_integral_Fejer_kernel` (after sketch line 42)
+  - Preceding Sketch command <code>using halfabs1 half1</code>
+  - Open goal <code>(Fejer_kernel n has_integral pi / 2) {0..pi}</code>
+- `013_polyhedron_formula/Euler_polyhedral_cone` (after sketch line 12)
+  - Preceding Sketch command <code>using assms origin1 hull1</code>
+  - Open goal <code>(\&lt;Sum&gt;d = 0..DIM('n). (- 1) ^ d * int (card {f. f face_of S \&lt;and&gt; aff_dim f = int d})) = 0</code>
+- `013_polyhedron_formula/Euler_characterstic_lemma` (after sketch line 27)
+  - Preceding Sketch command <code>have side1:</code>
+  - Open goal <code>(hyperplane_side (a, b) x = hyperplane_side (a, b) y) = (a \&lt;bullet&gt; x = b \&lt;and&gt; a \&lt;bullet&gt; y = b \&lt;or&gt; a \&lt;bullet&gt; x &lt; b \&lt;and&gt; a \&lt;bullet&gt; y &lt; b \&lt;or&gt; b &lt; a \&lt;bullet&gt; x \&lt;and&gt; b &lt; a \&lt;bullet&gt; y)</code>
+- `076_fourier_series/square_integrable_trigonometric_set` (after sketch line 2)
+  - Preceding Sketch command <code>have cont1: "continuous_on {-pi..pi} (trigonometric_set i)"</code>
+  - Open goal <code>continuous_on {- pi..pi} (trigonometric_set i)</code>
+- `005_the_prime_number_theorem/analytic_zeta_derivdiff` (after sketch line 45)
+  - Preceding Sketch command <code>using h1</code>
+  - Open goal <code>continuous_on {z. 0 &lt; Re z} h</code>
+- `008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c/radical_sqrt_line_circle_intersection` (after sketch line 18)
+  - Preceding Sketch command <code>have dist1: "(distance P Q)^2 =</code>
+  - Open goal <code>(distance P Q)\&lt;^sup&gt;2 = (abscissa Q - abscissa P)\&lt;^sup&gt;2 + (ordinate Q - ordinate P)\&lt;^sup&gt;2</code>
+- `076_fourier_series/integral_tweak_ends` (after sketch line 57)
+  - Preceding Sketch command <code>have ae1: "AE x in lebesgue_on {a..b}. x \&lt;in&gt; {a..b} - {a}"</code>
+  - Open goal <code>AE x in lebesgue_on {a..b}. x \&lt;in&gt; {a..b} - {a}</code>
+- `076_fourier_series/simple_Fourier_convergence_periodic` (after sketch line 70)
+  - Preceding Sketch command <code>using csum1[of n]</code>
+  - Open goal <code>(\&lt;Sum&gt;k\&lt;le&gt;n. Fourier_coefficient (\&lt;lambda&gt;x. f x - f t) k * trigonometric_set k t) = (\&lt;Sum&gt;k\&lt;le&gt;n. Fourier_coefficient f k * trigonometric_set k t) - f t</code>
+- `036_brouwer_fixed_point_theorem/retract_of_homotopically_trivial_null` (after sketch line 18)
+  - Preceding Sketch command <code>using hom1 cont1 maps1</code>
   - Open goal <code>homotopic_with_canon (\&lt;lambda&gt;x. True) U T (\&lt;lambda&gt;x. r (f x)) (\&lt;lambda&gt;x. r c)</code>
-- `098_bertrand_s_postulate/fact_psi_bound_even` (after sketch line 5)
+- `005_the_prime_number_theorem/mertens_summable` (after sketch line 16)
+  - Preceding Sketch command <code>using bnd0 F_def</code>
+  - Open goal <code>Bseq (fds_nth F)</code>
+- `076_fourier_series/Fourier_series_l2_summable` (after sketch line 126)
+  - Preceding Sketch command <code>using qcauchy1 that</code>
+  - Open goal <code>(\&lt;And&gt;N. \&lt;forall&gt;m\&lt;ge&gt;N. \&lt;forall&gt;n\&lt;ge&gt;N. \&lt;bar&gt;(\&lt;Sum&gt;i\&lt;in&gt;I \&lt;inter&gt; {..m}. (orthonormal_coeff S w f i)\&lt;^sup&gt;2) - (\&lt;Sum&gt;i\&lt;in&gt;I \&lt;inter&gt; {..n}. (orthonormal_coeff S w f i)\&lt;^sup&gt;2)\&lt;bar&gt; &lt; e\&lt;^sup&gt;2 \&lt;Longrighta</code>
+- `088_derangements_formula/card_derangements` (after sketch line 2)
+  - Preceding Sketch command <code>show ?thesis using assms unfolding derangements_def</code>
+  - Open goal <code>card {p. p permutes S \&lt;and&gt; (\&lt;forall&gt;x\&lt;in&gt;S. p x \&lt;noteq&gt; x)} = count_derangements n</code>
+- `013_polyhedron_formula/Euler_Poincare_lemma` (after sketch line 18)
+  - Preceding Sketch command <code>using assms(2,3) affp</code>
+  - Open goal <code>interior (conic hull p) \&lt;noteq&gt; {}</code>
+- `076_fourier_series/Fourier_Dini_test` (after sketch line 45)
+  - Preceding Sketch command <code>using int1 abs1</code>
+  - Open goal <code>integrable (lebesgue_on {0..e}) (\&lt;lambda&gt;x. \&lt;bar&gt;(f (t + x) + f (t - x) - 2 * l) / x\&lt;bar&gt;)</code>
+- `036_brouwer_fixed_point_theorem/brouwer_cube` (after sketch line 6)
   - Preceding Sketch command <code>using that</code>
-  - Open goal <code>sum f {1..a} = (\&lt;Sum&gt;d = 1..b. if d \&lt;le&gt; a then f d else 0)</code>
-- `005_the_prime_number_theorem/mertens_summable` (after sketch line 13)
-  - Preceding Sketch command <code>using that unfolding f_def</code>
-  - Open goal <code>fds_nth (fds_newman + fds_deriv fds_zeta + fds (\&lt;lambda&gt;_. c)) n = complex_of_real (\&lt;MM&gt; (real n) - ln (real n)) + c</code>
-- `030_the_ballot_problem/valid_countings_Suc_Suc` (after sketch line 2)
-  - Preceding Sketch command <code>show ?thesis using assms</code>
-  - Open goal <code>valid_countings (Suc a) (Suc b) = valid_countings a (Suc b) + valid_countings (Suc a) b</code>
-- `089_the_factor_and_remainder_theorems/poly_IVT_pos` (after sketch line 6)
-  - Preceding Sketch command <code>using ab pa pb cont</code>
-  - Open goal <code>\&lt;exists&gt;x\&lt;in&gt;{a..b}. poly p x = 0</code>
-- `076_fourier_series/Fourier_series_l2_summable` (after sketch line 8)
-  - Preceding Sketch command <code>using w unfolding P_def</code>
-  - Open goal <code>(\&lt;lambda&gt;x. \&lt;Sum&gt;i\&lt;in&gt;I \&lt;inter&gt; {..n}. orthonormal_coeff S w f i * w i x) square_integrable S</code>
-- `088_derangements_formula/card_derangements` (after sketch line 4)
-  - Preceding Sketch command <code>using assms(1)</code>
-  - Open goal <code>card {p. p permutes S \&lt;and&gt; (\&lt;forall&gt;x\&lt;in&gt;S. p x \&lt;noteq&gt; x)} = count_derangements (card S)</code>
-- `076_fourier_series/Fourier_sum_0` (after sketch line 38)
-  - Preceding Sketch command <code>using sub zero</code>
-  - Open goal <code>(\&lt;Sum&gt;k\&lt;in&gt;A. Fourier_coefficient f k * trigonometric_set k 0) = (\&lt;Sum&gt;k\&lt;le&gt;n. Fourier_coefficient f k * trigonometric_set k 0)</code>
-- `013_polyhedron_formula/Euler_relation` (after sketch line 3)
-  - Preceding Sketch command <code>using assms(1)</code>
-  - Open goal <code>p face_of p</code>
-- `076_fourier_series/Fourier_Dini_test` (after sketch line 14)
-  - Preceding Sketch command <code>using f periodic</code>
-  - Open goal <code>(\&lt;lambda&gt;x. f (t + x)) absolutely_integrable_on {- pi..pi}</code>
-- `036_brouwer_fixed_point_theorem/brouwer_cube` (after sketch line 9)
-  - Preceding Sketch command <code>using assms compact_cube convex_cube nonempty_cube</code>
-  - Open goal <code>\&lt;exists&gt;x\&lt;in&gt;cbox 0 One. f x = x</code>
-- `076_fourier_series/orthonormal_optimal_partial_sum` (after sketch line 37)
-  - Preceding Sketch command <code>have nonneg:</code>
-  - Open goal <code>0 \&lt;le&gt; l2norm S (\&lt;lambda&gt;x. f x - (\&lt;Sum&gt;i\&lt;in&gt;I. a i * w i x))</code>
-- `036_brouwer_fixed_point_theorem/retract_of_simply_connected` (after sketch line 8)
-  - Preceding Sketch command <code>using that</code>
-  - Open goal <code>simply_connected S</code>
-
-native operation timed out
-
-- `013_polyhedron_formula/Euler_Poincare_lemma` (after sketch line 9)
-  - Preceding Sketch command <code>using affp assms(3)</code>
-  - Open goal <code>p \&lt;noteq&gt; {}</code>
+  - Open goal <code>\&lt;exists&gt;x\&lt;in&gt;S. g x = x</code>
+- `076_fourier_series/orthonormal_optimal_partial_sum` (after sketch line 36)
+  - Preceding Sketch command <code>have nn1: "0 \&lt;le&gt; l2norm S (\&lt;lambda&gt;x. f x - (\&lt;Sum&gt;i\&lt;in&gt;I. ?c i * w i x)) \&lt;and&gt;</code>
+  - Open goal <code>0 \&lt;le&gt; l2norm S (\&lt;lambda&gt;x. f x - (\&lt;Sum&gt;i\&lt;in&gt;I. orthonormal_coeff S w f i * w i x)) \&lt;and&gt; 0 \&lt;le&gt; l2norm S (\&lt;lambda&gt;x. f x - (\&lt;Sum&gt;i\&lt;in&gt;I. a i * w i x))</code>
 
 
 ## Isabelle proof check (Isar command) · `sketch_step_failure` (4)
 
-Bad arguments for method "linarith" (line 1)
+Bad fact selection "that(3)" (length 1) (line 38)
 
-- `078_the_cauchy-schwarz_inequality/dot_norm` (sketch line 1)
-  - Sketch <code>by (simp only: dot_square_norm[symmetric] inner_add_left inner_add_right; linarith [inner_commute x y])</code>
+- `098_bertrand_s_postulate/ln_primefact` (sketch line 38)
+  - Sketch <code>using repr1[OF that(3)] by blast</code>
 
-Type unification failed: Clash of types "_ \&lt;Rightarrow&gt; _" and "_ list"
+Failed to apply initial proof method (line 80)
 
-- `076_fourier_series/Riemann_lebesgue_sin` (sketch line 5)
-  - Sketch <code>have sub: "subseq (\&lt;lambda&gt;n::nat. Suc (2 * n))"</code>
+- `098_bertrand_s_postulate/psi_bounds_induct` (sketch line 80)
+  - Sketch <code>proof (rule sum.cong[OF refl])</code>
 
-Outer syntax error (line 15): proposition expected,
+Undefined fact: "filterlim_sequentially" (line 7)
 
-- `083_the_friendship_theorem/even_card_set` (sketch line 13)
-  - Sketch <code>assume eq: "card B = n"</code>
+- `076_fourier_series/Riemann_lebesgue_sin` (sketch line 7)
+  - Sketch <code>by (simp add: filterlim_sequentially)</code>
 
-Undefined fact: "divide_eq_iff" (line 22)
+exception THM 0 raised (line 307 of "drule.ML")
 
-- `008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c/impossibility_of_doubling_the_cube_lemma` (sketch line 22)
-  - Sketch <code>using rn by (simp add: divide_eq_iff)</code>
+- `013_polyhedron_formula/hyperplane_cellcomplex_Inter` (sketch line 8)
+  - Sketch <code>using assms[OF that(1)] unfolding hyperplane_cellcomplex_def by blast</code>
+
+
+## Isabelle proof check · `timeout` (2)
+
+native build deadline exceeded; inspect /data/not_backed_up/yxu209/itpeval-modify/eval/results/hol_light_to_isabelle_v2/hundred-theorems/context_helpers/sampled/n100-seed-42/expand/work/target-y0eqdixo/search/build.log (exit status -15);...
+
+- `076_fourier_series/differentiable_Fourier_convergence_periodic`
+
+native build deadline exceeded; inspect /data/not_backed_up/yxu209/itpeval-modify/eval/results/hol_light_to_isabelle_v2/hundred-theorems/context_helpers/sampled/n100-seed-42/expand/work/target-w8evm07d/search/build.log (exit status -15);...
+
+- `008_the_impossibility_of_trisecting_the_angle_and_doubling_the_c/impossibility_of_doubling_the_cube_lemma`
+
+
+## Sketch refused by the safety guard · `sketch_error` (2)
+
+proof contains admission or forbidden command: context
+
+- `098_bertrand_s_postulate/fact_psi_bound_even`
+
+proof contains admission or forbidden command: context, definition, lemma
+
+- `030_the_ballot_problem/valid_countings_Suc_Suc`
+
+
+## Isabelle proof check · `rejected_proof` (1)
+
+forbidden proof command: I
+
+- `076_fourier_series/Weierstrass_trig_polynomial`
 
 
 Full diagnostics under `eval/results/hol_light_to_isabelle_v2/hundred-theorems/context_helpers/sampled/n100-seed-42/expand`.
