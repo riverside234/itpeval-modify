@@ -42,6 +42,9 @@ class ParallelTests(unittest.TestCase):
         with patch.object(parallel, 'available_cpus', return_value=2), patch.object(parallel, 'available_memory_bytes', return_value=8*1024**3):
             small = parallel.plan_parallel(DspConfig(), workers=60)
             self.assertEqual((1, 2), (small.dependency_jobs, small.dependency_threads))
+        with patch.object(parallel, 'available_cpus', return_value=64), patch.object(parallel, 'available_memory_bytes', return_value=64*1024**3):
+            medium = parallel.plan_parallel(DspConfig(), workers=60)
+            self.assertEqual((5, 8), (medium.dependency_jobs, medium.dependency_threads))  # 8 GB and 4 GB for Java each.
 
     def test_workers_are_refilled_while_coordinator_handles_result(self):
         started_next, release = threading.Event(), threading.Event()
@@ -108,6 +111,7 @@ class ParallelTests(unittest.TestCase):
                 result = parallel.build_sessions(DspConfig(threads=1), {'HOL'}, plan, directory=Path(temp))
             command = factory.call_args.args[0]
             self.assertEqual('4', command[command.index('-j')+1])
+            self.assertIn(' -Xmx16g ', command[2])
             self.assertIn('threads=2', command)
             self.assertIn('parallel_proofs=1', command)
             self.assertNotIn('-c', command)  # Keep Isabelle heap freshness/cache checks.

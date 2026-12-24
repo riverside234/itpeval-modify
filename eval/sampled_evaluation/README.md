@@ -104,6 +104,10 @@ Some targets import large libraries such as `HOL-Probability` and
 (`dependency_timeout_s` in the config). Finished heaps are kept, so run the same
 command again to continue.
 
+Up to eight heaps build at the same time, and each needs about 12 GB of free
+memory, 4 GB of it for Java. With less memory, fewer heaps build at once.
+`--dependency-jobs` lowers the number by hand.
+
 No other computer needs a build. The unit tests and `--inspect-only` run
 without Isabelle.
 

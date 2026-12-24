@@ -69,6 +69,8 @@ class ImportHeapTests(unittest.TestCase):
         self.assertEqual(1, self.factory.call_count)
         command = self.factory.call_args.args[0]
         self.assertEqual('2', command[command.index('-j')+1])
+        self.assertEqual('env', command[1])
+        self.assertIn(' -Xmx8g ', command[2])  # Both jobs share one Java process.
         self.assertIn('-b', command)
         self.assertNotIn('-f', command)
         self.assertNotIn('-S', command)
@@ -82,6 +84,7 @@ class ImportHeapTests(unittest.TestCase):
             root = (parent.directory/'ROOT').read_text()
             self.assertIn('threads = 8', root)
             self.assertIn('parallel_proofs = 1', root)
+            self.assertIn('pide_reports = false', root)
             self.assertIn('= "DSP_Native_test"', root)
         before = {p.session: (p.directory/'ROOT').stat().st_mtime_ns for p in parents.values()}
         again, _ = self.build(rows)
@@ -108,6 +111,7 @@ class ImportHeapTests(unittest.TestCase):
         command = engine.build_command(self.root/'job', 'Job', parent_dir=parent.job_parent()[0])
         self.assertIn(str(self.parent[0]), command)
         self.assertIn(str(parent.directory), command)
+        self.assertEqual('build', command[1])  # Theorem workers keep Isabelle's Java limit.
 
     def test_cache_cannot_fall_back_to_an_unprepared_or_unrelated_heap(self):
         engine = PreparedNative(self.config, self.parent, import_parents={})

@@ -12,7 +12,7 @@ from threading import Event
 import time
 
 from ..common import repo_path
-from .runtime import CANCEL_EVENT, DspConfig, OwnedProcess, RUNTIME_DIR
+from .runtime import CANCEL_EVENT, DspConfig, JAVA_GB_PER_LIBRARY_JOB, OwnedProcess, RUNTIME_DIR
 from .native_search import NativeSearch, NativeFailure, build_diagnostics, build_error
 from .acceptance import PreparedNative
 
@@ -84,7 +84,8 @@ def plan_parallel(config, *, workers=1, threads_per_worker=None, memory_per_work
         reserve = max(float(memory_per_worker_gb), float(dep_threads)) * 1024**3
         if memory < reserve:
             raise ValueError("available memory is below the dependency build reserve")
-        dep_jobs = min(dep_jobs, max(1, int(memory // reserve)))
+        # Each job also adds its share to the Java process of the build.
+        dep_jobs = min(dep_jobs, max(1, int(memory // (reserve + JAVA_GB_PER_LIBRARY_JOB * 1024**3))))
     return ParallelPlan(workers, effective, threads, cpus, float(memory_per_worker_gb),
                         round(memory / 1024**3, 2) if memory is not None else None, dep_jobs, dep_threads)
 
@@ -161,9 +162,7 @@ def build_sessions(config, sessions, plan, *, directory=None):
         base.mkdir(parents=True, exist_ok=True)
         directory = Path(tempfile.mkdtemp(prefix="build-", dir=base))
     directory.mkdir(parents=True, exist_ok=True)
-    command = [str(config.executable), "build", "-b", "-j", str(plan.dependency_jobs),
-               "-o", "document=false", "-o", "parallel_proofs=1", "-o", "timeout_scale=1.0",
-               "-o", "threads=" + str(plan.dependency_threads)]
+    command = config.library_build_command(jobs=plan.dependency_jobs, threads=plan.dependency_threads)
     for root in config.session_roots:
         command += ["-d", str(repo_path(root))]
     command += sorted(sessions)

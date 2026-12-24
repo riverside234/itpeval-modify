@@ -353,6 +353,13 @@ such as HOL-Analysis are not built, because no worker loads them. Every
 target/sample gets its own directory, session and process
 group. Shared reports/results are written by the coordinator only.
 
+All heap jobs of one build share one Java process. It gets 4 GB for each job,
+because Isabelle's own limit of 4 GB in total is too small for eight sessions based
+on HOL-Analysis. The heaps are built with `pide_reports = false`: this markup is only
+for the Isabelle editor, and it filled that memory. If Java still runs out of memory,
+the build stops at once. Finished heaps are kept, so run the same command again with
+fewer `--dependency-jobs`.
+
 `--dataset most-match` selects the separate new dataset in the shared lab
 preflight. It routes to its own import config, bounded references and report
 folder; `--dataset both` continues to select only Babel/Hundred. See the

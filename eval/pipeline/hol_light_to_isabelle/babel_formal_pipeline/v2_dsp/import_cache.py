@@ -90,9 +90,12 @@ def prepare_import_parents(config, records, plan, parent, *, directory=None):
         folder.mkdir(parents=True, exist_ok=True)
         # ROOT options override command-line defaults. Thus threads=1 on a
         # theorem worker cannot invalidate/rebuild this parallel library heap.
+        # pide_reports is markup for the Isabelle editor. Nothing here reads it, and
+        # it filled the Java memory that all parallel builds share.
         root = ("session " + session + " = " + quote(base_session) + " +\n"
                 "  options [document = false, parallel_proofs = 1, threads = " + str(plan.dependency_threads) +
-                ", timeout_scale = 1.0]\n" + session_clause(resolution) + "  theories DSP_Imports\n")
+                ", timeout_scale = 1.0, pide_reports = false]\n" + session_clause(resolution) +
+                "  theories DSP_Imports\n")
         theory = ("theory DSP_Imports imports DSP_Native " +
                   " ".join(quote(name) for name in resolution["resolved_imports"]) + "\nbegin\nend\n")
         for name, text in (("ROOT", root), ("DSP_Imports.thy", theory)):
@@ -113,9 +116,7 @@ def prepare_import_parents(config, records, plan, parent, *, directory=None):
 
     def build(active, folder):
         folder.mkdir(parents=True, exist_ok=True)
-        command = [str(config.executable), "build", "-b", "-j", str(plan.dependency_jobs),
-                   "-o", "document=false", "-o", "parallel_proofs=1",
-                   "-o", "threads=" + str(plan.dependency_threads), "-o", "timeout_scale=1.0"]
+        command = config.library_build_command(jobs=plan.dependency_jobs, threads=plan.dependency_threads)
         for root in dict.fromkeys([*(repo_path(p) for p in config.session_roots), base_dir,
                                   *(p.directory for p in active.values())]):
             command += ["-d", str(root)]

@@ -19,6 +19,7 @@ from ..common import fingerprint, repo_path, repository_commit
 NATIVE_DIR = Path(__file__).resolve().parent / "native"
 RUNTIME_DIR = "itpeval/.runs/isabelle2026-native"
 PROC_ROOT = Path("/proc")
+JAVA_GB_PER_LIBRARY_JOB = 4  # Isabelle's default for a whole build, whatever its number of jobs.
 CANCEL_EVENT = ContextVar("isabelle_batch_cancellation", default=None)
 # Original theory basenames, qualified with their verified owning sessions.
 # Never substitute a complete target theory or broaden the HOL parent.
@@ -177,6 +178,21 @@ class DspConfig:
     @property
     def executable(self) -> Path:
         return repo_path(self.isabelle_home) / "bin" / "isabelle"
+
+    def library_build_command(self, *, jobs: int, threads: int) -> list[str]:
+        """``isabelle build`` for library heaps, with Java memory for every job.
+
+        All jobs of one build share one Java process. ``isabelle env`` sets its limit
+        for this command only, so theorem workers keep the default. Java stops at the
+        first failed allocation; otherwise Isabelle goes on for a long time without
+        the threads that read the prover output.
+        """
+        java = (f"-Djava.awt.headless=true -Xms512m -Xmx{JAVA_GB_PER_LIBRARY_JOB * jobs}g -Xss16m "
+                "-XX:+ExitOnOutOfMemoryError")
+        isabelle = str(self.executable)
+        return [isabelle, "env", "ISABELLE_TOOL_JAVA_OPTIONS=" + java, isabelle, "build", "-b", "-j", str(jobs),
+                "-o", "document=false", "-o", "parallel_proofs=1", "-o", "timeout_scale=1.0",
+                "-o", f"threads={threads}"]
 
     def environment(self) -> dict:
         """Use Isabelle's USER_HOME override; never change OS HOME or existing settings."""
