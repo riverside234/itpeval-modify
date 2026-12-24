@@ -35,7 +35,8 @@ They include helper lemmas from the library files, so they are not 353
 statements of the famous 100 theorems. Isabelle cannot check 25 of them in
 isolation, because it already loads their theory with its proofs. `Set` (24
 pairs) belongs to Main, and `Ramsey` (1 pair) imports the library theory of the
-same name. This leaves 328 targets for experiments.
+same name. Three more have proofs that are too long for a model request. This leaves
+[325 targets for experiments](../../../sampled_evaluation/README.md).
 
 The other 40 topics have no pair.
 
@@ -175,7 +176,7 @@ python -m eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.generate
   --output eval/results/hol_light_to_isabelle_v2/hundred-theorems/single_drafts.jsonl
 ```
 
-The default model is `gpt-6.1-terra` with medium reasoning effort, using the
+The default model is `gpt-6.1-terra` with high reasoning effort, using the
 existing API configuration. Only visible content is used as the Draft.
 Prompt text and hidden reasoning are absent from saved records. The prompt
 follows the same translation instructions as Babel, without a brevity limit.

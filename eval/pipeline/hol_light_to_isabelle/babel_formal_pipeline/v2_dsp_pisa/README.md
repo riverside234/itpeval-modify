@@ -149,7 +149,7 @@ For Hundred Theorems use
 its records/Draft file and the corresponding topic/target filters. Both frontends
 share the checker. Omit filters for a batch. `--dry-run` previews prompts;
 `--skip-sketch` consumes saved Sketches. `--sketch-llm-config` selects API or vLLM.
-Defaults remain `gpt-6.1-terra`, medium reasoning for Draft and high for Sketch.
+Defaults are `gpt-6.1-terra` and high reasoning for Draft and Sketch.
 The runner checks the runtime and target contexts before model calls.
 
 ## Results and migration

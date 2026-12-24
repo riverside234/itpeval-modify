@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from eval.pipeline.inference.client import (
-    InferenceError, generate_text, response_content_only, server_preflight,
+    InferenceError, async_api_generator, generate_text, response_content_only, server_preflight,
 )
 from eval.pipeline.inference.config import (
     InferenceConfig, QWEN_MODEL, QWEN_REVISION, resolve_config, repository_path,
@@ -46,11 +47,11 @@ class ClientTests(unittest.TestCase):
         self.assertEqual({"input_tokens":10,"output_tokens":12,"total_tokens":22,"reasoning_tokens":8,
                           "cached_tokens":6,"cache_write_tokens":3},result.metadata["usage"])
         factory.assert_called_once_with(api_key="test-key")
-        self.assertEqual({"effort":"medium"},client.responses.create.call_args.kwargs["reasoning"])
+        self.assertEqual({"effort":"high"},client.responses.create.call_args.kwargs["reasoning"])
         self.assertEqual("gpt-6.1-terra",client.responses.create.call_args.kwargs["model"])
         self.assertEqual("input_text",client.responses.create.call_args.kwargs["input"][0]["content"][0]["type"])
         self.assertEqual({
-            "provider":"openai","model":"gpt-6.1-terra","reasoning_effort":"medium",
+            "provider":"openai","model":"gpt-6.1-terra","reasoning_effort":"high",
             "max_output_tokens":16000,"stored_output":"content_only"},InferenceConfig().to_metadata())
 
     def test_api_errors_do_not_echo_keys_or_raw_provider_bodies(self):
@@ -85,6 +86,123 @@ class ClientTests(unittest.TestCase):
                 generate_text(system_prompt="s",user_prompt="u",config=InferenceConfig())
         self.assertEqual("incomplete",failure.exception.metadata["finish_reason"])
         self.assertNotIn("partial proof",str(failure.exception))
+
+    def ask_claude(self, answer, *, version="2.25.0", streaming=False):
+        """Send one request through the sync and one through the async client of a fake SDK."""
+        self.calls = calls = []
+
+        class Stream:
+            def __enter__(self):
+                if isinstance(answer, Exception):
+                    raise answer
+                return SimpleNamespace(get_final_message=lambda: answer)
+
+            def __exit__(self, *error):
+                pass
+
+            async def __aenter__(self):
+                async def message():
+                    return answer
+                self.__enter__()
+                return SimpleNamespace(get_final_message=message)
+
+            async def __aexit__(self, *error):
+                pass
+
+        class Client:
+            def __init__(self, **options):
+                self.options = options
+                self.messages = SimpleNamespace(stream=lambda **request: calls.append((options, request)) or Stream())
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *error):
+                pass
+
+        async def ask(config):
+            async with async_api_generator(config) as generate:
+                return await generate(system_prompt="RULES", user_prompt="THEOREM")
+
+        config = resolve_config("eval/configs/inference/claude_sonnet_5_5.example.json")
+        sdk = SimpleNamespace(Anthropic=Client, AsyncAnthropic=Client, __version__=version)
+        results = []
+        with patch.dict("sys.modules", {"anthropic": sdk}), patch.dict(
+                os.environ, {"ANTHROPIC_API_KEY": "claude-key", "OPENAI_API_KEY": "other-key"}):
+            for call in (lambda: generate_text(system_prompt="RULES", user_prompt="THEOREM", config=config),
+                         lambda: asyncio.run(ask(config))):
+                try:
+                    results.append(call())
+                except InferenceError as exc:
+                    results.append(exc)
+        self.assertEqual(str(results[0]), str(results[1]))
+        self.assertEqual(getattr(results[0], "metadata"), getattr(results[1], "metadata"))
+        return results[0]
+
+    def test_claude_request_uses_adaptive_thinking_at_high_effort_and_counts_cached_input(self):
+        result = self.ask_claude(SimpleNamespace(
+            id="msg", model="claude-sonnet-5-5", stop_reason="end_turn",
+            content=[SimpleNamespace(type="thinking", thinking="HIDDEN"), SimpleNamespace(type="text", text="by "),
+                     SimpleNamespace(type="text", text="simp")],
+            usage=SimpleNamespace(input_tokens=5, cache_read_input_tokens=70, cache_creation_input_tokens=None,
+                                  output_tokens=9)))
+        self.assertEqual("by simp", result)
+        self.assertEqual({"input_tokens": 75, "output_tokens": 9, "total_tokens": 84, "cached_tokens": 70,
+                          "cache_write_tokens": 0}, result.metadata["usage"])
+        self.assertNotIn("HIDDEN", str(result.metadata))
+        self.assertEqual(2, len(self.calls))
+        for options, request in self.calls:
+            self.assertEqual({"api_key": "claude-key"}, options)
+            self.assertEqual({
+                "model": "claude-sonnet-5-5", "max_tokens": 64000,
+                "thinking": {"type": "adaptive"}, "output_config": {"effort": "high"},
+                "system": [{"type": "text", "text": "RULES", "cache_control": {"type": "ephemeral"}}],
+                "messages": [{"role": "user", "content": "THEOREM"}]}, request)
+
+    def test_claude_failures_are_explained_and_never_saved_as_answers(self):
+        partial = [{"type": "text", "text": "partial proof"}]
+        for reason, details, message in (
+                ("max_tokens", None, "limit of 64000 output tokens"),
+                ("refusal", {"category": "general_harms", "explanation": "PRIVATE"}, r"declined .*general_harms"),
+                ("refusal", None, "category not given"),
+                ("model_context_window_exceeded", None, "did not complete"),
+                ("end_turn", None, "nonempty final text")):
+            with self.subTest(reason=reason):
+                error = self.ask_claude({"stop_reason": reason, "stop_details": details, "usage": {"output_tokens": 3},
+                                         "content": [] if reason == "end_turn" else partial})
+                self.assertIsInstance(error, InferenceError)
+                self.assertRegex(str(error), message)
+                self.assertNotRegex(str(error) + str(error.metadata), "partial|PRIVATE")
+                self.assertEqual((reason, 3), (error.metadata["finish_reason"], error.metadata["usage"]["output_tokens"]))
+
+        overloaded = RuntimeError("PRIVATE_PROVIDER_BODY")
+        overloaded.status_code, overloaded.type = 200, "overloaded_error"
+        error = self.ask_claude(overloaded)
+        self.assertEqual("API request failed during the answer: overloaded_error", str(error))
+        self.assertNotIn("status_code", error.metadata)
+        overloaded.status_code = 529
+        self.assertEqual(529, self.ask_claude(overloaded).metadata["status_code"])
+
+        self.assertRegex(str(self.ask_claude(None, version="0.77.1")), "0.77.1 is too old .*pip install -U anthropic")
+        self.assertFalse(self.calls)
+
+    def test_claude_profile_needs_its_own_key_and_accepts_only_its_own_options(self):
+        config = resolve_config("eval/configs/inference/claude_sonnet_5_5.example.json")
+        self.assertEqual({"provider": "anthropic", "model": "claude-sonnet-5-5", "reasoning_effort": "high",
+                          "max_output_tokens": 64000, "stored_output": "content_only"}, config.to_metadata())
+        with patch.dict("sys.modules", {"anthropic": SimpleNamespace(Anthropic=Mock(), __version__="1.0.0")}), patch.dict(
+                os.environ, {"OPENAI_API_KEY": "other-key"}, clear=True):
+            with self.assertRaisesRegex(InferenceError, "ANTHROPIC_API_KEY"):
+                generate_text(system_prompt="s", user_prompt="u", config=config)
+        for options in ({"temperature": 0.0}, {"base_url": "https://example.test/v1"}, {"reasoning_effort": "none"}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "Claude profile"):
+                InferenceConfig(model="claude-sonnet-5-5", **options)
 
     def test_response_extractor_ignores_reasoning_items(self):
         response = {"output":[{"type":"reasoning","text":"HIDDEN"},
@@ -187,6 +305,10 @@ class ClientTests(unittest.TestCase):
         self.assertIn("qwen_draft_api_sketch",str(output_path_for_profile(None,path,api,draft_records=qwen_draft)))
         self.assertIn("api_draft_qwen_sketch",str(output_path_for_profile(None,path,qwen,draft_records=api_draft)))
         self.assertIn("qwen_vllm",str(output_path_for_profile(None,path,qwen,draft_records=qwen_draft)))
+        claude = InferenceConfig(model="claude-sonnet-5-5")
+        for drafts, folder in ((None,"claude"),([{"draft_model":{"provider":"anthropic"}}],"claude"),
+                               (api_draft,"mixed_drafts_claude_sketch")):
+            self.assertEqual(folder,Path(output_path_for_profile(None,path,claude,draft_records=drafts)).parent.name)
 
     def test_loopback_inference_bypasses_environment_proxy(self):
         with fake_vllm(self.path) as state, patch.dict(

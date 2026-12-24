@@ -25,6 +25,7 @@ from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_l
 from eval.sampled_evaluation import run as runner
 from inference.fixtures import fake_vllm
 from eval.sampled_evaluation.failure_report import write_failure_report
+from eval.sampled_evaluation.summary_report import write_report
 
 NATIVE = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp"
 WORKFLOW = "eval.pipeline.hol_light_to_isabelle.context_helpers.workflow"
@@ -98,6 +99,32 @@ class SampledEvaluationTests(unittest.TestCase):
                 "version": 1, "count": 2, "population": len(population),
                 "records_sha256": runner.fingerprint(population[:2]), **options}), encoding="utf-8")
             self.assertEqual(population[:2], runner.load_sample(legacy, count=2, **options)[0])
+
+    def test_very_long_theorems_are_left_out_and_a_seed_keeps_its_other_theorems(self):
+        options = {"dataset": "babel-formal", "seed": 27}
+        total = len(self.population)
+        with patch.dict(runner.EXTRACT, {"babel-formal": lambda: self.population}):
+            before, _ = runner.load_sample(self.work / "n6-seed-27", count=6, **options)
+            runner.load_sample(self.work / "n2-seed-27", count=2, **options)
+            long = key(before[3])
+            with patch.object(runner, "TOO_LONG", {long[2:]}):
+                for folder, parent in ((self.work, "n2-seed-27"), (self.work / "empty", None)):
+                    records, sample = runner.load_sample(folder / "n5-seed-27", count=5, **options)
+                    self.assertEqual([row for row in before if key(row) != long], records)
+                    self.assertEqual((total - 1, [long[3]], parent),
+                                     (sample["population"], sample["too_long"], sample["parent_sample"]))
+                with self.assertRaisesRegex(ValueError, "1 targets that are no longer extracted or sampled"):
+                    runner.load_sample(self.work / "n6-seed-27", count=6, **options)
+                with self.assertRaisesRegex(ValueError, f"has {total - 1}. .*{long[3]} are too long"):
+                    runner.load_sample(self.work / "all", count=total, **options)
+        report = self.work / "report.md"
+        write_report(report, sample=sample, sample_id="id", arm="expand", output=self.work, duration=1.0,
+                     workers=1, concurrency=1, error="Stopped")
+        self.assertIn(f"It also leaves out `{long[3]}`", report.read_text(encoding="utf-8"))
+
+    def test_the_very_long_theorems_exist_in_the_dataset(self):
+        found = {key(row)[2:] for topic in {topic for topic, _ in runner.TOO_LONG} for row in extract_hundred(topic=topic)}
+        self.assertEqual(3, len(runner.TOO_LONG & found))
 
     def test_setup_failure_stops_before_any_request_and_keeps_an_earlier_report(self):
         log = "itpeval/.runs/isabelle2026-native/infrastructure/fixture/build.log"

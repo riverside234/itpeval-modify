@@ -182,8 +182,9 @@ def write_report(path, *, sample, sample_id, arm, output, duration, summary=None
     count, direct = sample["count"], arm == ITPEVAL_ARM
     mode = "inspection" if summary and summary["inspect_only"] else "direct translation" if direct else (
         "proof completion" if summary and "proof_completion" in summary else "native search")
+    model = [f"Model **{llm.model}** · Thinking level **{llm.reasoning_effort or 'off'}**", ""] if llm else []
     # Reports with the same sample id cover the same theorems in the same order.
-    lines = [f"# {sample['dataset']} · {arm} · {mode}", "",
+    lines = [f"# {sample['dataset']} · {arm} · {mode}", "", *model,
              f"Seed **{sample['seed']}** · **{count}/{sample['population']}** sampled · Sample `{sample_id}` · "
              f"Elapsed time **{duration:.1f} s** this invocation", ""]
     excluded = sample.get("excluded")
@@ -191,6 +192,10 @@ def write_report(path, *, sample, sample_id, arm, output, duration, summary=None
         lines += [f"The population leaves out {sum(excluded.values())} extracted targets, because Isabelle already "
                   f"loads their theory with its proofs ({', '.join(f'`{name}`' for name in sorted(excluded))}). "
                   "They cannot be checked in isolation.", ""]
+    too_long = sample.get("too_long")
+    if too_long:
+        lines += [f"It also leaves out {', '.join(f'`{name}`' for name in too_long)}, because their HOL Light proofs "
+                  "are too long for a model request.", ""]
     failures, files = {}, _by_file(outcomes)
     if error:
         lines.append(f"**Run stopped.** {error}")

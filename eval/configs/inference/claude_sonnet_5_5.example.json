@@ -1,0 +1,5 @@
+{
+  "backend": "api",
+  "model": "claude-sonnet-5-5",
+  "max_output_tokens": 64000
+}

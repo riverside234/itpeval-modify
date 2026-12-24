@@ -1,4 +1,4 @@
-"""Final-content-only Responses and local Chat Completions clients."""
+"""Final-content-only clients for OpenAI Responses, Claude Messages and local Chat Completions."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from urllib.request import ProxyHandler, Request, build_opener, urlopen
 from urllib.parse import urlsplit
 
 from .config import InferenceConfig
+
+CLAUDE_SDK = (0, 78)  # The first release of the anthropic package with adaptive thinking.
 
 
 class InferenceError(ValueError):
@@ -157,7 +159,7 @@ def token_budget(config: InferenceConfig, messages: list[dict], *, deadline: flo
 
 
 def _api_options(config):
-    env_name = config.api_key_env or "OPENAI_API_KEY"
+    env_name = config.api_key_env or ("ANTHROPIC_API_KEY" if config.provider == "anthropic" else "OPENAI_API_KEY")
     key = os.environ.get(env_name)
     if not key:
         raise InferenceError("missing API key environment variable: " + env_name)
@@ -186,6 +188,10 @@ def _api_request(config, system_prompt, user_prompt):
 def _api_error(exc):
     metadata = {"backend": "api", "error_type": type(exc).__name__}
     status_code = getattr(exc, "status_code", None)
+    if status_code == 200:
+        # Claude's answer had already started. The type is a fixed name such as overloaded_error.
+        return InferenceError(f"API request failed during the answer: {getattr(exc, 'type', None) or type(exc).__name__}",
+                              metadata=metadata)
     if isinstance(status_code, int):
         metadata["status_code"] = status_code
     if getattr(exc, "code", None) in ("context_length_exceeded", "context_window_exceeded"):
@@ -207,30 +213,97 @@ def _api_result(response, config):
         raise InferenceError(str(exc), metadata=metadata) from exc
 
 
+def _claude_sdk():
+    import anthropic
+
+    if tuple(map(int, anthropic.__version__.split(".")[:2])) < CLAUDE_SDK:
+        raise InferenceError(f"the installed anthropic package {anthropic.__version__} is too old for Claude's "
+                             "thinking levels. Update it with: pip install -U anthropic")
+    return anthropic
+
+
+def _claude_request(config, system_prompt, user_prompt):
+    return {
+        "model": config.model, "max_tokens": config.max_output_tokens,
+        "thinking": {"type": "adaptive"}, "output_config": {"effort": config.reasoning_effort},
+        # The system prompt holds the shared rules. Later requests read them from the cache at a lower price.
+        "system": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": user_prompt}],
+    }
+
+
+def _claude_result(message, config):
+    source, reason = _field(message, "usage") or {}, _field(message, "stop_reason")
+    new, cached, written, output = (_field(source, name) or 0 for name in (
+        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+    # Claude's input_tokens leaves out the cached part. OpenAI's includes it, so report the sum.
+    usage = {"input_tokens": new + cached + written, "output_tokens": output,
+             "total_tokens": new + cached + written + output, "cached_tokens": cached, "cache_write_tokens": written}
+    metadata = {"backend": "api", "response_id": _field(message, "id"),
+                "model": _field(message, "model", config.model), "finish_reason": reason, "usage": usage}
+    if reason != "end_turn":
+        problem = f"Claude did not complete its answer ({reason})"
+        if reason == "max_tokens":
+            problem = f"Claude reached the limit of {config.max_output_tokens} output tokens, which includes its thinking"
+        elif reason == "refusal":
+            category = _field(_field(message, "stop_details") or {}, "category")
+            problem = f"Claude declined the request (category {category or 'not given'})"
+        raise InferenceError(problem, metadata=metadata)
+    text = "".join(_field(block, "text") or "" for block in _field(message, "content") or []
+                   if _field(block, "type") == "text")
+    try:
+        return GeneratedText(visible_text(text), metadata)
+    except InferenceError as exc:
+        raise InferenceError(str(exc), metadata=metadata) from exc
+
+
 @asynccontextmanager
 async def async_api_generator(config: InferenceConfig):
-    """Share one async Responses client across a Sketch batch."""
-    import openai
+    """Share one async client across a batch of requests."""
+    claude = config.provider == "anthropic"
+    if claude:
+        factory = _claude_sdk().AsyncAnthropic
+    else:
+        import openai
+        factory = openai.AsyncOpenAI
 
     options = _api_options(config)
     try:
-        client = openai.AsyncOpenAI(**options)
+        client = factory(**options)
     except Exception as exc:
         raise _api_error(exc) from None
     async with client:
         async def generate(*, system_prompt, user_prompt):
-            request = _api_request(config, system_prompt, user_prompt)
+            request = (_claude_request if claude else _api_request)(config, system_prompt, user_prompt)
             try:
-                response = await client.responses.create(**request)
+                if claude:
+                    # Long answers need streaming. The SDK puts the whole message together.
+                    async with client.messages.stream(**request) as stream:
+                        response = await stream.get_final_message()
+                else:
+                    response = await client.responses.create(**request)
             except Exception as exc:
                 raise _api_error(exc) from None
-            return _api_result(response, config)
+            return (_claude_result if claude else _api_result)(response, config)
 
         yield generate
 
 
+def _generate_claude(system_prompt, user_prompt, config):
+    factory, options = _claude_sdk().Anthropic, _api_options(config)
+    try:
+        with factory(**options) as client, client.messages.stream(
+                **_claude_request(config, system_prompt, user_prompt)) as stream:
+            message = stream.get_final_message()
+    except Exception as exc:
+        raise _api_error(exc) from None
+    return _claude_result(message, config)
+
+
 def generate_text(*, system_prompt: str, user_prompt: str, config: InferenceConfig,
                   deadline: float | None = None) -> GeneratedText:
+    if config.provider == "anthropic":
+        return _generate_claude(system_prompt, user_prompt, config)
     if config.backend == "api":
         import openai
 

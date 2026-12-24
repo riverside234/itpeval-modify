@@ -15,7 +15,7 @@ from eval.pipeline.config import REPO_ROOT
 
 DEFAULT_DRAFT_MODEL = "gpt-6.1-terra"
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
-DEFAULT_REASONING_EFFORT: ReasoningEffort = "medium"
+DEFAULT_REASONING_EFFORT: ReasoningEffort = "high"
 QWEN_MODEL = "Qwen/Qwen3.8-27B"
 QWEN_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
 
@@ -98,6 +98,10 @@ class InferenceConfig:
                 raise ValueError(name+" must be an integer in its supported range")
         if self.enable_thinking is not None and not isinstance(self.enable_thinking, bool):
             raise ValueError("enable_thinking must be a boolean")
+        if self.provider == "anthropic" and (self.base_url is not None or self.temperature is not None
+                or self.top_p is not None or self.reasoning_effort not in {"low","medium","high","xhigh"}):
+            raise ValueError("a Claude profile takes no base_url, temperature or top_p, "
+                             "and its reasoning_effort must be low, medium, high or xhigh")
         if self.backend == "api":
             if self.reasoning_effort not in {None,"none","minimal","low","medium","high","xhigh"}:
                 raise ValueError("unsupported API reasoning_effort")
@@ -124,6 +128,13 @@ class InferenceConfig:
                 raise ValueError("vllm requires a server_manifest path")
             repository_path(self.server_manifest)
 
+    @property
+    def provider(self) -> str:
+        """Whose API or server answers the requests."""
+        if self.backend == "vllm":
+            return "vllm"
+        return "anthropic" if self.model.startswith("claude-") else "openai"
+
     def sampling(self) -> dict:
         names = ("temperature","top_p","top_k","min_p","presence_penalty","repetition_penalty","seed")
         return {name:getattr(self,name) for name in names if getattr(self,name) is not None}
@@ -136,7 +147,7 @@ class InferenceConfig:
 
     def to_metadata(self) -> dict[str, Any]:
         # Keep this exact default shape for old API resume fingerprints.
-        result = {"provider":"openai" if self.backend == "api" else "vllm",
+        result = {"provider":self.provider,
                   "model":self.model, "reasoning_effort":self.reasoning_effort,
                   "max_output_tokens":self.max_output_tokens, "stored_output":"content_only"}
         for name in ("base_url","api_key_env","timeout_s"):
@@ -189,7 +200,7 @@ class InferenceConfig:
 
 def resolve_config(profile: str | Path | InferenceConfig | None = None, *,
                    model: str | None = None, reasoning_effort: str | None = None,
-                   max_output_tokens: int | None = None, default_effort: str = "medium",
+                   max_output_tokens: int | None = None, default_effort: str = DEFAULT_REASONING_EFFORT,
                    dry_run: bool = False) -> InferenceConfig:
     if isinstance(profile, InferenceConfig):
         config = profile
@@ -225,11 +236,13 @@ def output_path_for_profile(path: str | Path | None, default: str,
     if path is not None:
         return path
     target = Path(default)
-    folder = "qwen_vllm" if config.backend == "vllm" else None
+    folder = {"vllm":"qwen_vllm","anthropic":"claude"}.get(config.provider)
     if draft_records:
         providers = {(row.get("draft_model") or {}).get("provider","openai") for row in draft_records}
         if config.backend == "vllm" and providers != {"vllm"}:
             folder = "api_draft_qwen_sketch" if providers == {"openai"} else "mixed_drafts_qwen_sketch"
+        elif config.provider == "anthropic":
+            folder = "claude" if providers == {"anthropic"} else "mixed_drafts_claude_sketch"
         elif config.backend == "api" and providers != {"openai"}:
             folder = "qwen_draft_api_sketch" if providers == {"vllm"} else "mixed_drafts_api_sketch"
     if folder:

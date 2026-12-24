@@ -14,7 +14,7 @@ authors = [
 ]
 license = { file = "LICENSE" }
 dependencies = [
-    "anthropic",
+    "anthropic>=0.78",
     "google-genai",
     "httpx",
     "openai",

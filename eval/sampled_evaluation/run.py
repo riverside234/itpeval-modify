@@ -33,7 +33,7 @@ from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_l
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.common import DATASET_ROOT
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import theory_header
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records as extract_most_match
-from eval.pipeline.proof_transfer.llm import resolve_model_config
+from eval.pipeline.proof_transfer.llm import DEFAULT_DRAFT_MODEL, resolve_model_config
 
 from .direct_translation import ARM as ITPEVAL_ARM, run_direct_translation
 from .draft import DraftStage, draft_arm
@@ -54,6 +54,18 @@ EXPERIMENTS = {
     "itpeval": "ITPEval's one-step translation without context, Sketch or search",
 }
 COMPARISON_DATASETS = {"hundred-theorems"}
+# The choices of --model. A profile without a thinking level uses high.
+MODELS = {
+    DEFAULT_DRAFT_MODEL: "eval/configs/inference/api.example.json",
+    "claude-sonnet-5-5": "eval/configs/inference/claude_sonnet_5_5.example.json",
+}
+# No experiment samples these theorems. Each uses most of a very long HOL Light file, so that ITPEval's request
+# would hold 640,000 to 936,000 characters.
+TOO_LONG = {
+    ("053_pi_is_transcendental", "transcendental_pi"),
+    ("056_the_hermite-lindemann_transcendence_theorem", "Hermite_Lindemann_aux4"),
+    ("056_the_hermite-lindemann_transcendence_theorem", "Hermite_Lindemann'"),
+}
 CONFIGS = Path("eval/configs/hol_light_to_isabelle")
 REPORTS = Path("eval-res")
 
@@ -98,7 +110,7 @@ def resume_sample(run, extracted, spec):
     current = {key(row): row for row in extracted}
     missing = ["/".join(key(row)[2:]) for row in records if key(row) not in current]
     if missing:
-        raise ValueError(f"the saved sample {run.name} has {len(missing)} targets that are no longer extracted "
+        raise ValueError(f"the saved sample {run.name} has {len(missing)} targets that are no longer extracted or sampled "
                          f"({', '.join(missing[:5])}{', ...' if len(missing) > 5 else ''}). "
                          f"Choose another --seed or --count, or move {run} away to draw a new sample")
     latest = [current[key(row)] for row in records]
@@ -116,38 +128,51 @@ def load_sample(run, *, dataset, count, seed):
     extracted = EXTRACT[dataset]()
     require_source(extracted, DATASETS[dataset].source)
     if (run / "sample.json").is_file():
-        return resume_sample(run, extracted, spec)
+        return resume_sample(run, [row for row in extracted if key(row)[2:] not in TOO_LONG], spec)
 
     population, excluded = evaluable_targets(extracted)
-    if count > len(population):
-        message = (f"requested {count} distinct targets, but {dataset} has {len(population)}. "
+    too_long = sorted(identity[3] for identity in population if identity[2:] in TOO_LONG)
+    # Request a fixed permutation. random.sample(population, k) can change
+    # algorithms when k increases, so two different counts need not nest.
+    # Drop the long theorems afterwards, so that a seed keeps its other theorems.
+    order = [identity for identity in random.Random(seed).sample(sorted(population), len(population))
+             if identity[2:] not in TOO_LONG]
+    available = set(order)
+    if count > len(order):
+        message = (f"requested {count} distinct targets, but {dataset} has {len(order)}. "
                    "A target needs the same theorem in the HOL Light file and in its paired Isabelle file")
         if excluded:
             message += (f". Another {sum(excluded.values())} pairs cannot be checked in isolation, because Isabelle "
                         f"already loads their theory with its proofs ({', '.join(sorted(excluded))})")
+        if too_long:
+            message += f". The proofs of {', '.join(too_long)} are too long for a model request"
         raise ValueError(message)
-    # Request a fixed permutation. random.sample(population, k) can change
-    # algorithms when k increases, so two different counts need not nest.
-    order = random.Random(seed).sample(sorted(population), len(population))
     parent = None
     for other, saved in sibling_samples(run, dataset, seed):
-        if saved.get("population") != len(population):
+        if saved.get("population") not in {len(order), len(population)}:
             continue  # Drawn from another population, so it cannot be a prefix of this one.
         # Preserve a frozen legacy cohort even if it used the old sampler.
         previous, _ = read_sample(other, {**spec, "count": saved["count"]})
         prefix = list(map(key, previous))
-        if all(item in population for item in prefix):
+        if available.issuperset(prefix):
             seen = set(prefix)
             order = prefix + [item for item in order if item not in seen]
             parent = other.name
             break
     records = [population[identity] for identity in order[:count]]
-    sample = {**spec, "population": len(population), "records_sha256": fingerprint(records),
+    sample = {**spec, "population": len(order), "records_sha256": fingerprint(records),
               "sampling": "nested_v1", "parent_sample": parent}
     if excluded:
         sample["excluded"] = excluded
+    if too_long:
+        sample["too_long"] = too_long
     write_sample(run, records, sample)
     return records, sample
+
+
+def results_folder(arm, model):
+    """The default model has the plain folder names. Every other choice of --model has its own folders."""
+    return arm if model == DEFAULT_DRAFT_MODEL or model not in MODELS else f"{arm}-{model}"
 
 
 def native_config_path(dataset):
@@ -166,19 +191,23 @@ def run(args):
     helper = ContextConfig.load(args.helper_config)
     context = context_arm(mode="expand", native=False, cross_file=helper.cross_file)
     arm = {"sketch": context, "draft": draft_arm(context), "itpeval": ITPEVAL_ARM}[args.experiment]
-    output = repo_path(run_dir / arm)
+    profile = args.llm_config or MODELS[args.model]
+    folder = arm  # An inspection sends no request, so it is the same for every model.
+    if not args.inspect_only:
+        folder = results_folder(arm, resolve_model_config(profile, default_effort="high", dry_run=True).model)
+    output = repo_path(run_dir / folder)
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
     if use_completion and args.completion_llm_config != "sketch":
-        profile = args.completion_llm_config
+        chosen = args.completion_llm_config
         name = "qwen4-xhigh"
-        if profile and repo_path(profile) != repo_path(DEFAULT_PROFILE):
-            name = fingerprint(json.loads(repo_path(profile).read_text(encoding="utf-8")))[:10]
+        if chosen and repo_path(chosen) != repo_path(DEFAULT_PROFILE):
+            name = fingerprint(json.loads(repo_path(chosen).read_text(encoding="utf-8")))[:10]
         proof_output = output / f"proof-completion-{name}"
     suffix = "-inspection" if args.inspect_only else ("-staged" if args.staged else "")
     if use_completion:
         suffix += "-" + proof_output.name
-    summary_path = repo_path(REPORTS / f"{args.dataset}-{run_dir.name}-{arm}{suffix}.md")
+    summary_path = repo_path(REPORTS / f"{args.dataset}-{run_dir.name}-{folder}{suffix}.md")
     sketch_limit = min(args.sketch_concurrency, args.workers)
     print(f"Sampling {args.count} {args.dataset} targets with seed {seed} in {run_dir}", flush=True)
     records, sample = load_sample(run_dir, dataset=args.dataset, count=args.count, seed=seed)
@@ -192,10 +221,11 @@ def run(args):
             native = None
         else:
             native = DspConfig.load(args.config or native_config_path(args.dataset))
-            llm = resolve_model_config(args.llm_config, default_effort="high")
+            llm = resolve_model_config(profile, default_effort="high")
+            print(f"Model {llm.model}, thinking level {llm.reasoning_effort}", flush=True)
             completion = resolve_completion(args, llm)
-            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume,
-                                context_arms=(context, draft_arm(context)))
+            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume, context_arms=[
+                results_folder(name, model) for name in (context, draft_arm(context)) for model in MODELS])
         if args.experiment == "itpeval":
             summary = run_direct_translation(records, output=output, folders=cache.dirs if cache else [], config=native,
                                              llm=llm, parallel=parallel_options(args), concurrency=sketch_limit,
@@ -255,7 +285,11 @@ def main():
                         + ". The last two need --dataset hundred-theorems")
     parser.add_argument("--expected-root", help=f"Lab repo {LAB_REPO_ROOT}")
     parser.add_argument("--config", help="Native Isabelle2026 JSON config")
-    parser.add_argument("--llm-config", default="eval/configs/inference/api.example.json", help="Sketch inference profile")
+    model = parser.add_mutually_exclusive_group()
+    model.add_argument("--model", choices=MODELS, default=DEFAULT_DRAFT_MODEL,
+                       help="API model of the Sketch, Draft or translation requests, with high thinking "
+                            "(default %(default)s). Its key comes from eval/.env")
+    model.add_argument("--llm-config", metavar="PROFILE", help="JSON inference profile to use instead of --model")
     parser.add_argument("--helper-config", help="Mode B selection settings JSON")
     parser.add_argument("--sketch-concurrency", type=int, default=8,
                         help="Maximum in-flight Sketch, Draft or translation requests")

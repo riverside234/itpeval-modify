@@ -136,7 +136,7 @@ python -m eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.generate_dra
 
 Remove `--dry-run` to generate the draft. For API inference, set `OPENAI_API_KEY`
 in the shell environment or the ignored `eval/.env` file. The default configuration
-uses gpt-6.1-terra, with medium reasoning effort for Draft and high for Sketch.
+uses gpt-6.1-terra with high reasoning effort for Draft and Sketch.
 
 After generating the draft and provisioning Isabelle2024, run complete-proof
 generation and verification:
@@ -167,6 +167,7 @@ retaining the same prompt and record contracts.
 | Backend | Configuration | Setup |
 |---|---|---|
 | GPT API | [API profile](eval/configs/inference/api.example.json), or the default settings | Pipeline Python environment and API credentials |
+| Claude API | [Claude profile](eval/configs/inference/claude_sonnet_5_5.example.json) | The same environment with `ANTHROPIC_API_KEY` in `eval/.env` |
 | Qwen via vLLM | [Qwen profile](eval/configs/inference/qwen_vllm.example.json) | Isolated server environment, pinned checkpoint, and runtime manifest |
 
 Select a profile with `--llm-config` on a standalone generator, or

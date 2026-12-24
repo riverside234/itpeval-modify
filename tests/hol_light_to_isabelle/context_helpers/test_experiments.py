@@ -1,7 +1,7 @@
 """Run the comparison experiments of the sampled command without a lab prover or a live API account."""
 
 from collections import Counter
-from contextlib import redirect_stderr
+from contextlib import asynccontextmanager, redirect_stderr
 from dataclasses import replace
 import io
 import os
@@ -70,6 +70,7 @@ class ExperimentTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
         self.requests, self.builds, self.checks = [], [], Counter()
+        self.models = Counter()  # The requests by model and thinking level.
         self.replies = {}  # An answer or an exception for the requests that contain the key.
 
     def reply(self, system, user):
@@ -99,10 +100,26 @@ class ExperimentTests(unittest.TestCase):
                 pass
 
             async def create(self, **payload):
+                test.models[payload["model"], payload["reasoning"]["effort"]] += 1
                 answer = test.reply(*(message["content"][0]["text"] for message in payload["input"]))
                 if isinstance(answer, Exception):
                     raise answer
                 return {"status": "completed", "output_text": answer, "usage": {"input_tokens": 10, "output_tokens": 2}}
+
+        class Claude(Api):
+            def __init__(self, **options):
+                self.messages = SimpleNamespace(stream=self.stream)
+
+            @asynccontextmanager
+            async def stream(self, **payload):
+                test.models[payload["model"], payload["output_config"]["effort"]] += 1
+                answer = test.reply(payload["system"][0]["text"], payload["messages"][0]["content"])
+
+                async def message():
+                    return {"stop_reason": "end_turn", "content": [{"type": "text", "text": answer}],
+                            "usage": {"input_tokens": 3, "cache_read_input_tokens": 7, "output_tokens": 2}}
+
+                yield SimpleNamespace(get_final_message=message)
 
         class Native:
             """The Isabelle worker of the pipeline."""
@@ -137,8 +154,9 @@ class ExperimentTests(unittest.TestCase):
         with patch.dict(runner.DATASETS, {"hundred-theorems": dataset}), patch.dict(
                 runner.EXTRACT, {"hundred-theorems": lambda: self.population}), patch.object(
                 runner, "REPORTS", self.work / folder / "eval-res"), patch("sys.argv", argv), patch.dict(
-                "sys.modules", {"openai": SimpleNamespace(AsyncOpenAI=Api)}), patch.dict(
-                os.environ, {"OPENAI_API_KEY": "fixture"}), patch(
+                "sys.modules", {"openai": SimpleNamespace(AsyncOpenAI=Api),
+                                "anthropic": SimpleNamespace(AsyncAnthropic=Claude, __version__="1.0.0")}), patch.dict(
+                os.environ, {"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"}), patch(
                 WORKFLOW + ".prepare_batch", side_effect=lambda cfg, records, plan: (cfg, backend, lambda _: Native())), patch(
                 NATIVE + ".parallel.available_cpus", return_value=60), patch(
                 NATIVE + ".parallel.available_memory_bytes", return_value=256 * 1024**3), patch.object(
@@ -148,6 +166,7 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(0, runner.main())
         self.run = self.work / folder / "context_helpers" / "sampled" / f"n{count}-seed-5"
         suffix = "-staged" if "--staged" in flags else "-inspection" if "--inspect-only" in flags else ""
+        suffix = "-claude-sonnet-5-5" * ("claude-sonnet-5-5" in flags) + suffix
         report = self.work / folder / "eval-res" / (
             f"hundred-theorems-n{count}-seed-5-{'expand' if experiment == 'sketch' else experiment}{suffix}.md")
         failures = report.parent / "failure" / report.name
@@ -170,6 +189,29 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(1, len(ids))
         self.assertEqual(3, len({tuple(target) for target in samples[0]}))
         self.assertEqual(6, self.checks["context"])  # Three in each folder. Draft and Sketch share them.
+
+    def test_another_model_gets_the_same_requests_and_keeps_its_own_results(self):
+        reports = {name: self.invoke(name)[0] for name in runner.EXPERIMENTS}
+        self.assertEqual({("gpt-6.1-terra", "high"): 12}, dict(self.models))
+        first, self.requests = sorted(self.requests), []
+        saved = {path: path.read_bytes() for path in self.work.rglob("*") if path.is_file()}
+        for name, before in reports.items():
+            report, _ = self.invoke(name, "--model", "claude-sonnet-5-5")
+            self.assertIn("Model **gpt-6.1-terra** · Thinking level **high**", before)
+            self.assertIn("Model **claude-sonnet-5-5** · Thinking level **high**", report)
+            self.assertIn("| 3 | 30 | 21 | 6 | 3/3 |", report)  # Input includes the cached tokens.
+            self.assertEqual(*(re.search(r"Sample `(\w+)`", text)[1] for text in (before, report)))
+            arm = {"sketch": "expand"}.get(name, name)
+            self.assertEqual(self.outcomes(arm).keys(), self.outcomes(arm + "-claude-sonnet-5-5").keys())
+        self.assertEqual(first, sorted(self.requests))
+        self.assertEqual(12, self.models["claude-sonnet-5-5", "high"])
+        self.assertEqual(3, self.checks["context"])  # The models share the context checks.
+        self.assertEqual(saved, {path: path.read_bytes() for path in saved})
+        self.requests = []
+        for flags in ([], ["--model", "claude-sonnet-5-5"]):
+            for name in runner.EXPERIMENTS:
+                self.invoke(name, *flags)
+        self.assertFalse(self.requests)  # Each model finds its own answers.
 
     def test_itpeval_sends_its_own_prompt_once_and_only_builds_the_answer(self):
         limit = RuntimeError("PRIVATE_PROVIDER_BODY")
@@ -328,6 +370,8 @@ class ExperimentTests(unittest.TestCase):
             "needs --dataset hundred-theorems": ["--dataset", "babel-formal", "--experiment", "draft"],
             "does not use --proof-completion, --staged": ["--experiment", "itpeval", "--staged", "--proof-completion"],
             "same references as --experiment sketch": ["--experiment", "draft", "--inspect-only"],
+            "not allowed with argument --model": ["--model", "claude-sonnet-5-5", "--llm-config", "profile.json"],
+            "invalid choice: 'gpt-9'": ["--model", "gpt-9"],
         }.items():
             errors = io.StringIO()
             with self.subTest(flags=flags), redirect_stderr(errors), patch(

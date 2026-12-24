@@ -8,7 +8,7 @@ cd /data/not_backed_up/yxu209/itpeval-modify
 python -m eval.sampled_evaluation.run \
   --dataset most-match --count 50 --seed 42 \
   --config eval/configs/hol_light_to_isabelle/v2_dsp_most_match_2026.example.json \
-  --llm-config eval/configs/inference/api.example.json \
+  --model gpt-6.1-terra \
   --workers 55 --sketch-concurrency 24
 ~~~
 
@@ -28,13 +28,56 @@ seed for another concurrent evaluation of the same dataset.
 | Dataset | Largest `--count` |
 |---|---:|
 | `babel-formal` | 163 |
-| `hundred-theorems` | 328 |
+| `hundred-theorems` | 325 |
 | `most-match` | 353 |
 
 A target needs the same theorem in the HOL Light file and in its paired
 Isabelle file. Targets are left out if Isabelle already loads their theory with
 its original proofs. This affects the 24 `Set` pairs and the `Ramsey` pair of
 [Hundred Theorems](../pipeline/hol_light_to_isabelle/hundred_theorems_pipeline/README.md#inputs-and-alignment).
+
+No experiment samples these three theorems of Hundred Theorems. Their proofs use
+most of a very long file, so that ITPEval's request would need 640,000 to 936,000
+characters:
+
+- `transcendental_pi` (topic 053)
+- `Hermite_Lindemann_aux4` and `Hermite_Lindemann'` (topic 056)
+
+All other theorems keep their order for a seed, so earlier samples without these
+three stay the same. A saved sample that contains one of them is refused.
+
+## Choose the model
+
+`--model` selects the API model for the Sketch, Draft and translation requests of
+any dataset and experiment.
+
+| `--model` | Key in `eval/.env` | Profile |
+|---|---|---|
+| `gpt-6.1-terra` (default) | `OPENAI_API_KEY` | [api.example.json](../configs/inference/api.example.json) |
+| `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` | [claude_sonnet_5_5.example.json](../configs/inference/claude_sonnet_5_5.example.json) |
+
+~~~bash
+python -m eval.sampled_evaluation.run --dataset hundred-theorems --count 100 --seed 42 \
+  --workers 60 --sketch-concurrency 48 --model claude-sonnet-5-5
+~~~
+
+- The thinking level is `high` for every model, and the prompts are the same.
+- The same seed gives the same theorems for every model.
+- The default model writes to the folders and reports named below. Claude's have the
+  suffix `-claude-sonnet-5-5`, such as `expand-claude-sonnet-5-5/`, so the results
+  of one model never replace those of another. The models share the Isabelle context
+  checks.
+- The output limit is 16,000 tokens for GPT and 64,000 for Claude. Both limits
+  include the thinking. An answer that reaches the limit counts as failed.
+- Claude can decline a request. That target counts as failed, and no other model
+  answers in its place. The next run sends the request again.
+- Claude needs version 0.78 or newer of the `anthropic` package. Update it with
+  `pip install -U anthropic`.
+
+To add a model, write its profile and add it to `MODELS` in [run.py](run.py). Models
+whose name starts with `claude-` use Claude's API, and all others use OpenAI's.
+`--llm-config PROFILE` takes a JSON profile instead of `--model`, for example for a
+local server. The [Qwen profiles](../../vllm/README.md) keep their own thinking levels.
 
 ## Build on the lab
 
@@ -124,13 +167,10 @@ Everything else in the file is left out. As in ITPEval, a lemma from another
 file, such as `Library/prime.ml`, appears only by name. `--inspect-only` writes
 all requests to `itpeval/inspection.jsonl`.
 
-There is no size limit. Three of the 328 theorems use most of a very long file and
-still need 640,000 to 936,000 characters, which can be too long for the model:
-`transcendental_pi` (topic 053), `Hermite_Lindemann_aux4` and `Hermite_Lindemann'`
-(topic 056).
+There is no size limit. The longest request of the 325 theorems has about 210,000
+characters.
 
-All experiments use the same model profile and the same Isabelle, so this check
-allows more than ITPEval's own:
+All experiments use the same Isabelle, so this check allows more than ITPEval's own:
 
 - Isabelle2026 instead of Isabelle2024, and `target_timeout_s` (20 minutes)
   instead of 2 minutes per theory.
@@ -154,7 +194,7 @@ these fields to a small file under `eval-res/failure/` for sharing through git.
 After the shared context checks, Isabelle can start each proof as soon as
 its sketch is saved. Work still in progress holds one slot per theorem,
 so the combined number of requests and proof jobs stays within `--workers`
-(55 by default). Isabelle's own CPU and memory limits still apply. OpenAI
+(55 by default). Isabelle's own CPU and memory limits still apply. API
 Sketch requests use one async client with up to eight requests in flight.
 Set that limit with `--sketch-concurrency`. As Sketch requests finish, their
 slots become available to Isabelle. For a 55-worker most-match timing run,
@@ -218,7 +258,7 @@ python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50
 python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50 --proof-completion
 ~~~
 
-- `--llm-config PATH` selects Sketch inference only.
+- `--model` and `--llm-config PATH` select Sketch inference only.
 - `--completion-llm-config sketch` explicitly uses the Sketch model for all
   completion attempts. A JSON profile path selects another model.
 - `--completion-concurrency N` sets the completion limit independently of
