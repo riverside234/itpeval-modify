@@ -7,15 +7,14 @@ from ..babel_formal_pipeline.common import fingerprint
 BUNDLE_FIELD = "source_helper_bundle"
 BUNDLE_DIGEST = "source_helper_bundle_sha256"
 BUNDLE_VERSION = "hol_light_source_helper_bundle_v1"
-EXPAND_PROMPT_VERSION = "expand_p3"
+EXPAND_PROMPT_VERSION = "expand_p4"
 
 SUPPORT_TITLE = "COMPLETED HOL LIGHT HELPER PROOFS"
 EXPANSION_RULES = (
     "HELPER PROOFS\n"
     "- " + SUPPORT_TITLE + " show how the source proves facts that the selected proof uses. Consult one only for a "
     "helper that no Isabelle fact and no single gap gives. Then turn its relevant steps into a local "
-    "have, placed before the claims that use it, and discharge every premise from the oracle's "
-    "assumptions, the context or proved facts.\n"
+    "have, placed before the claims that use it, and prove every premise.\n"
     "- A possible Isabelle counterpart is one of the supplied facts. Check its types, premises and "
     "conclusion before applying it."
 )

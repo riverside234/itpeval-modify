@@ -93,8 +93,8 @@ python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
   --workers 60 --expected-contexts 353
 ~~~
 
-Sampled runs with the same config reuse these heaps. A change to the Python code
-keeps them. A change to the Isabelle sources in the adapter's `native/` folder,
+Sampled runs with the same config reuse these heaps. A change to the Python code or
+to the proof search keeps them. A change to `native/DSP_Native.thy` in the adapter,
 to the session roots, or to `--dependency-threads` rebuilds them once. Commit the
 compact report under `eval/preflight_results/isabelle2026/` to share the outcome.
 The 24 `Set` contexts and the `Ramsey` context appear there as unavailable.
@@ -107,6 +107,10 @@ command again to continue.
 Up to eight heaps build at the same time, and each needs about 12 GB of free
 memory, 4 GB of it for Java. With less memory, fewer heaps build at once.
 `--dependency-jobs` lowers the number by hand.
+
+Each proof job runs four provers at once (`threads` in the config), so 128 CPUs
+serve 32 proof jobs. A larger `--workers` still lets more model requests overlap
+with them. See [the search steps and time limits](../pipeline/hol_light_to_isabelle/babel_formal_pipeline/v2_dsp/README.md#search-at-a-gap).
 
 No other computer needs a build. The unit tests and `--inspect-only` run
 without Isabelle.

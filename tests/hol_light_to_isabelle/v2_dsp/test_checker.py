@@ -8,7 +8,7 @@ from eval.pipeline.hol_light_to_isabelle.common import RESULTS_DIR, read_jsonl, 
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import CHECKER_VERSION, Checker, HEURISTICS
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.prove import prove_sketches
-from eval.pipeline.hol_light_to_isabelle.v2_dsp.runtime import DspConfig
+from eval.pipeline.hol_light_to_isabelle.v2_dsp.runtime import DspConfig, NATIVE_DIR
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.native_search import NativeFailure
 
 CONFIG = DspConfig()
@@ -62,6 +62,11 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual("by simp", result["isabelle_proof"])
         self.assertEqual(["request"], [x[0] for x in self.fake.calls])
         self.assertEqual(HEURISTICS, self.fake.calls[0][2]["heuristics"])
+
+    def test_the_worker_recognizes_the_name_of_the_facts_step(self):
+        # Under another name, the worker would run this entry as a proof command, which always fails.
+        worker = (NATIVE_DIR / "dsp_native.ML").read_text(encoding="utf-8")
+        self.assertIn(f'name = "{HEURISTICS[-1]}"', worker)
 
     def test_forced_hammer_gate_bypasses_heuristics(self):
         self.assertTrue(self.check(force_hammer=True)["verified"])

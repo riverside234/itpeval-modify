@@ -3,7 +3,7 @@ from ...babel_formal_pipeline.v2_dsp.sketch_prompt import build_sketch_prompt as
 from ...babel_formal_pipeline.prompt import Prompt
 from ..context import validate_prompt_context
 
-SKETCH_PROMPT_VERSION = "most_match_sketch_v7"
+SKETCH_PROMPT_VERSION = "most_match_sketch_v8"
 
 
 def build_sketch_prompt(record):

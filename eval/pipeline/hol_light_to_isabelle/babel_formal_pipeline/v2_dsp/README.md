@@ -1,16 +1,65 @@
 # Isabelle2026 native DSP backend (default)
 
-Native defaults and supplied configs use `hammer_timeout_s=60`,
-`preplay_timeout_s=20`, `step_timeout_s=20`, and `reconstruction_timeout_s=60`. The optional heuristic allowance
-is therefore 40 seconds per gap. Explicit settings in a lab `.local.json` take
-precedence over runtime defaults.
+## Search at a gap
 
-`hammer_timeout_s` is the search time that Sledgehammer gets. After the search
-it replays the found proofs in up to three groups, each limited by
-`preplay_timeout_s`. The checker therefore stops a Sledgehammer call after
-`hammer_timeout_s + 3 * preplay_timeout_s`, which is 120 seconds by default.
-An earlier stop would discard proofs that were already found. Heuristics leave
-this much time for the call within `target_timeout_s`.
+At each `sledgehammer`, and at each `by` that does not close its goal, the worker
+tries these steps in order. The first one that works ends the search.
+
+1. **Fixed proof methods** such as `auto` and `linarith`, 5 seconds each and 40
+   seconds together.
+2. **Facts that fit the goal** ([dsp_rules.ML](native/dsp_rules.ML)). Sledgehammer
+   picks facts by the constants that they share with the goal, and often misses the
+   one that applies. The worker looks at the form of the goal instead, in three
+   searches:
+   - *A chain of rules*, 8 seconds. It takes the rules whose conclusion fits the
+     goal, proves their premises with simple methods, and goes on with the premises
+     that stay open, up to three rules deep. Rules that only take an expression
+     apart do not count, so one chain can prove that a long expression is
+     continuous. For derivatives and limits, `auto` gets all rules of
+     `derivative_eq_intros` or `tendsto_eq_intros` at once.
+   - *One equation*, 8 seconds. It must fit a part of the goal, and `auto` gets it as
+     an extra rewrite rule. An example is `card_image`.
+   - *The proof's own claims*, 10 seconds. `auto` gets every claim that the proof has
+     established so far, and the definitions that connect the goal to them. These
+     belong to constants that few library facts mention. `fastforce` then tries the
+     chained facts alone.
+3. **Sledgehammer**, 120 seconds. With two or more threads it stops at the first
+   proof that Isabelle has replayed.
+
+In 16 saved Sketches that had failed on the lab, step 2 closed 50 of the 70 gaps that
+step 1 had left open, in under 3 seconds on average.
+
+The exported diagnostics contain the goal of a failed gap. A line
+`open type: 'a` below it means that the claim left its type open, so it says more
+than intended and often has no proof.
+
+A `by` that leaves goals is not wasted. Its methods run again as `apply`
+commands, and the steps above continue from the goals that they left. If that
+fails, the search starts again from the original goal. After a `by` that runs out
+of time, the search starts from the original goal with step 2.
+
+| Setting | Default | Limits |
+|---|---:|---|
+| `step_timeout_s` | 20 | one command of the Sketch. The limits of steps 1 and 2 follow from it. |
+| `hammer_timeout_s` | 120 | the search of the external provers |
+| `preplay_timeout_s` | 10 | each method that replays a found proof |
+| `reconstruction_timeout_s` | 60 | the final run of the proof that was found |
+| `target_timeout_s` | 1200 | the whole theorem |
+
+Sledgehammer divides its time into slices, one prover setting per slice. Isabelle
+fixes their number for the threads of the computer that compiled HOL, which gave
+each prover 0.3 seconds in a job with one thread. The worker sets the number itself,
+so that a slice lasts 2.5 seconds. Each thread runs its own slices, so four threads
+try four times as many prover settings as one.
+
+Replays can continue after the search time. A call is stopped after
+`hammer_timeout_s + 12 * preplay_timeout_s`, and the earlier steps leave this much
+time within `target_timeout_s`.
+
+The worker is the ML code in `native/`. Each job loads it itself, so a change to it
+does not rebuild any heap. Only a change to `native/DSP_Native.thy` does.
+
+## Earlier changes
 
 Checker p15 caps optional heuristics at twice the step timeout per gap, reserving
 the remaining search for native Sledgehammer. Reports distinguish its actual
@@ -41,21 +90,30 @@ API defaults remain compatible with existing callers.
 ## Sketch rules
 
 The Sketch prompt describes kinds of mistakes, not single proofs. Its rules come
-from the 60-target Hundred Theorems run with seed 42, where 34 targets were
-verified. The 26 failures form three groups:
+from two Hundred Theorems runs with seed 42. The first, with 60 targets, showed two
+kinds of mistakes that search cannot repair:
 
-| What went wrong | Targets | Section of the prompt |
-|---|---|---|
-| The proof stops where search never helps: a tactic of another prover, a guessed fact, a malformed local statement, a keyword as label, a wrong instantiation, or a case premise assumed again | 10 | How the proof is checked; Context, methods and facts |
-| The claim says something else than intended, because its type stays open or a bound variable hides an outer one | 8 | Statements and types |
-| The gap needs more than one small step: equality of sets or functions, sums, derivatives, limits, or a recursive function | 8 | What to leave to search |
+- a tactic of another prover, a guessed fact, a malformed local statement, a keyword
+  as label, a wrong instantiation, or a case premise assumed again;
+- a claim that says something else than intended, because its type stays open or a
+  bound variable hides an outer one.
 
-Length makes all three more likely. The failed Sketches have a median of 119
-lines, and the original Isabelle proofs of the same targets have 22. The earlier
-prompt asked for one claim per source step and a local proof of each helper. The
-Sketch now uses an Isabelle fact where one gives the step, and leaves a gap for a
-helper that the theory probably contains. Search sees the whole preceding theory,
-including lemmas that the prompt does not show.
+The second, with 100 targets, verified 61. The first step that fails ends a proof,
+so each of the 39 failures has one cause:
+
+| What went wrong | Targets | What changed |
+|---|---:|---|
+| The gap is one or two library facts away: index sets that differ by zero terms, integrability or a limit of a compound expression | 19 | Prompt: name the rule for each step of a sum, and take compound expressions apart. Search: facts that fit the goal, and more time for each prover |
+| The gap is the theorem itself, or most of its proof | 9 | Prompt: search cannot find the target, so write out its argument |
+| A `by` did most of the work, and the search started again from the original goal | 6 | Search: continue from the goals that are left |
+| The proof stops where search never helps | 4 | Prompt: labels end with a digit, `linarith` takes no facts, and the same name can mean another constant |
+| The claim left its type open, so no known fact fits | 1 | Prompt: give a type to functions with an open result type, too. Diagnostics: name the open type |
+
+One gap in five stayed open, and Sketches with eight or more gaps almost always
+failed (17 of 18). The prompt therefore asks for the shortest sound proof. It
+prefers a likely method over a gap, because search takes over where the method
+stops. Search sees the whole preceding theory, including lemmas that the prompt does
+not show.
 
 When you add a rule, name the kind of mistake and not the theorem. A unit test
 checks that no rule names a target and that the rules stay short.
@@ -75,8 +133,9 @@ identity, and a successful native process exit. Sledgehammer's internal preplay
 is still part of proof search; it is not a second whole-proof verification stage.
 
 Since p13, the checker also tries bounded local search when a terminal `by` command fails
-with an ordinary method-application or incomplete-proof error. It starts from
-the unchanged saved state and must close that local obligation before continuing.
+with an ordinary method-application or incomplete-proof error. Since p17 it starts from
+the goals that the method left, and only then from the unchanged saved state. It must
+close that local obligation before continuing.
 Syntax/type/name errors, structural failures, rejected methods, nonterminal
 source-command timeouts, whole-target deadlines and interrupts are not repaired.
 Local terminal-method timeouts use the p14 recovery policy above. Original commands and checked replacements remain
@@ -344,9 +403,11 @@ execution on the Linux lab installation.
 ## Parallel builds and the most-match dataset
 
 The native runner, standalone Prove stage and lab preflight accept `--workers`
-(1–60), `--threads-per-worker` (defaults to 1 with parallel workers) and
+(1–60), `--threads-per-worker` (defaults to `threads` in the config, which is 4) and
 `--memory-per-worker-gb` (default 4). CPU affinity and available memory cap the
-effective worker count. The native adapter is compiled first, and then one heap for
+effective worker count. The number of threads stays the same, so that every run
+searches in the same way. For example, 128 CPUs allow 32 workers with four threads
+each. The native adapter is compiled first, and then one heap for
 each set of original imports. Up to eight heaps build at the same time, with eight
 threads each (`--dependency-jobs`, `--dependency-threads`). Complete library sessions
 such as HOL-Analysis are not built, because no worker loads them. Every

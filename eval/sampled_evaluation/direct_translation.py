@@ -245,9 +245,11 @@ def run_direct_translation(records, *, output, folders, config=None, llm=None, p
         for record, prompt in jobs])
     if inspect_only:
         return summary
-    plan = plan_parallel(config, **(parallel or {}))
     # As in ITPEval, only the Isabelle distribution is available. An AFP entry could contain the theorem itself.
-    config = replace(config, session_roots=(), threads=plan.threads_per_worker)
+    # The threads in the config are for the provers of the other experiments. A build needs only one.
+    config = replace(config, session_roots=(), threads=1)
+    plan = plan_parallel(config, **(parallel or {}))
+    config = replace(config, threads=plan.threads_per_worker)
     isabelle = prepare_isabelle(config, plan, output)
     answers = collect_answers(jobs, name="translations", llm=llm, concurrency=concurrency, folders=folders, output=output)
     results = check_all(records, answers, config=config, plan=plan, isabelle=isabelle, folders=folders, output=output)

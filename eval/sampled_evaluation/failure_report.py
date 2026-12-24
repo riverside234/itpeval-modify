@@ -23,6 +23,7 @@ PROOF_PHASES = {
     "reconstruction": "reconstruction",
     "heuristic": "proof method",
     "normalization": "goal normalization",
+    "facts": "fitting facts",
     "terminal_repair": "terminal method repair",
     "target": "target closure",
 }

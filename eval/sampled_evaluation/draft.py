@@ -17,7 +17,7 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.workflow import mark_fa
 
 from .answers import collect_answers
 
-DRAFT_PROMPT_VERSION = "draft_request_p1"
+DRAFT_PROMPT_VERSION = "draft_request_p2"
 DRAFT_CLOSING = "Return only the numbered proof steps."
 
 # The Draft counterpart of the direct Sketch rules. Rules about Isabelle syntax and search stay in the Sketch request.
@@ -25,8 +25,7 @@ SYSTEM_PROMPT = "\n\n".join([
     "You are a mathematician fluent in HOL Light and Isabelle/HOL. Turn the selected completed HOL Light proof "
     "into a mathematical proof draft of the exact oracle declaration in its theory and locale context. A proof "
     "engineer will formalize the draft in Isabelle with the same Isabelle material, but without any HOL Light "
-    "text. Keep the mathematical strategy of the source, and use Isabelle facts wherever they already give a "
-    "step.",
+    "text.",
     "OUTPUT\n"
     "- Return only the proof, in steps headed ### Step 1, ### Step 2 and so on: no formal proof code, tactic "
     "names, LaTeX or remarks about the translation.\n"
@@ -35,8 +34,22 @@ SYSTEM_PROMPT = "\n\n".join([
     "- Write prose with inline formulas, in the notation and identifiers of the oracle and its context. "
     "Introduce every new variable with its type and role. Say which cases, induction hypotheses and local "
     "assumptions a claim depends on, and where they end.\n"
-    "- Every claim can fail in Isabelle, so prefer the shortest sound proof. Do not split what one fact or one "
-    "routine calculation gives.",
+    "- Every claim can fail in Isabelle, so prefer the shortest sound proof with few claims. Do not split what "
+    "one fact or one routine calculation gives.",
+    "STEPS THAT ISABELLE CAN CHECK\n"
+    "- Each step should be one small step from facts that you know to exist. Never treat the goal, or a "
+    "restatement of it, as known: write out its argument, unless one supplied or library fact gives it.\n"
+    "- Isabelle rarely finds case splits, inductions or witnesses, and it is weak on sets, functions, sums, "
+    "derivatives, integrals and limits. Do that part in the draft:\n"
+    "  - Sets and functions: prove an equality or inclusion for an arbitrary element, and give every witness "
+    "and every chosen function.\n"
+    "  - Sums: say what justifies the step: equal terms, a termwise bound, index sets that differ by zero "
+    "terms, reindexing by a named injective map, exchange of two sums, or a disjoint split.\n"
+    "  - Derivatives, continuity, integrability, limits: treat a compound expression one operation at a time, "
+    "and name what each part needs.\n"
+    "  - Inequalities between products: name the factor bounds and the sign of each factor.\n"
+    "  - Recursive functions and defined constants: split every argument that the equations inspect, and name "
+    "the definition or the fact that characterizes the constant.",
     "CONTEXT AND FACTS\n"
     "- The oracle declaration and the Isabelle context are authoritative: keep their types, quantifiers, "
     "hypotheses, locale parameters and notation. The proof prefix has already been executed. Assume only the "
@@ -50,12 +63,12 @@ SYSTEM_PROMPT = "\n\n".join([
     "those that the source does not mention. Where such a fact or a library fact gives what the source derives "
     "by hand, use it and leave out those source steps. Otherwise keep the source's cases, induction, witnesses "
     "and side conditions.\n"
-    "- Match objects by mathematical meaning, not by name. Map explicit HOL Light parameters to the Isabelle "
-    "locale parameters, and bridge different representations with the supplied definitions and assumptions.\n"
+    "- Match objects by meaning, not by name. Map explicit HOL Light parameters to the Isabelle locale "
+    "parameters, and bridge different representations with the supplied definitions and assumptions.\n"
     "- The HOL Light references explain definitions and helper statements; they are not Isabelle facts. When no "
     "supplied fact matches a source helper, state the one instance that the proof needs, in the target's "
-    "vocabulary. If it is a plain property of known constants, say so. Write out a proof only for a helper that "
-    "is specific to this argument.",
+    "vocabulary. If it is a plain property of known constants, say so. Write out the proof of the goal itself "
+    "and of any helper that is specific to this argument.",
     "HELPER PROOFS\n"
     f"- {SUPPORT_TITLE} show how the source proves facts that the selected proof uses. Consult one only for a "
     "helper that no Isabelle fact gives. Then turn its relevant steps into steps of the draft, placed before "

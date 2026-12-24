@@ -8,7 +8,7 @@ from .sketch_prompt import (
     CLOSING, ISABELLE_OUTPUT_RULES, ISABELLE_PROOF_REQUIREMENTS, helper_rules, isabelle_sections, proof_state_rules, section,
 )
 
-DIRECT_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_direct_p12"
+DIRECT_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_direct_p13"
 
 TRANSLATION_RULES = (
     "TRANSLATION\n"
@@ -16,21 +16,19 @@ TRANSLATION_RULES = (
     "also those that the source does not mention. Where such a fact, a library fact or one method gives "
     "what the source derives by hand, use it and leave out those source steps. Otherwise keep the "
     "source's cases, induction, witnesses and side conditions.\n"
-    "- Match objects by mathematical meaning, not by name. Map explicit HOL Light parameters to the "
-    "Isabelle locale parameters, and bridge different representations with the supplied definitions and "
-    "assumptions.\n"
+    "- Match objects by meaning, not by name. Map explicit HOL Light parameters to the Isabelle locale "
+    "parameters, and bridge different representations with the supplied definitions and assumptions.\n"
     "- The HOL Light references explain definitions and helper statements; they are not Isabelle facts. "
     "When no supplied fact matches a source helper, state the one instance that the proof needs, in the "
     "target's vocabulary. If it is a plain property of known constants, the theory or the library "
-    "probably contains it: leave a gap. Write out a proof only for a helper that is specific to this "
-    "argument."
+    "probably contains it: leave a gap. Write out the proof of the goal itself and of any helper that is "
+    "specific to this argument."
 )
 
 SYSTEM_PROMPT = "\n\n".join([
     "You are a proof engineer fluent in HOL Light and Isabelle/HOL. Translate the selected completed HOL "
     "Light proof into one Isabelle2026/HOL Isar proof body for the exact oracle declaration in its theory "
-    "and locale context. Keep the mathematical strategy of the source, and use Isabelle facts wherever "
-    "they already give a step.",
+    "and locale context.",
     ISABELLE_OUTPUT_RULES,
     ISABELLE_PROOF_REQUIREMENTS,
     TRANSLATION_RULES,

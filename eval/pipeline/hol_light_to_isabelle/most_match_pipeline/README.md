@@ -114,7 +114,7 @@ The new `p9` checker adds import heaps, so old `p8` passes cannot be resumed as 
 
 ### Import heaps and measured performance
 
-Library builds have separate `--dependency-jobs` (default up to 8) and `--dependency-threads` (default up to 8) limits. They do not inherit the 1-thread-per-theorem policy. Dependency builds use `parallel_proofs=1`; theorem/checker builds retain `parallel_proofs=0`. CPU and memory caps apply (dependency admission reserves at least 1 GiB per thread and at least `--memory-per-worker-gb` per session; these are estimates, not hard limits).
+Library builds have separate `--dependency-jobs` (default up to 8) and `--dependency-threads` (default up to 8) limits. They do not inherit the threads of the theorem workers. Dependency builds use `parallel_proofs=1`; theorem/checker builds retain `parallel_proofs=0`. CPU and memory caps apply (dependency admission reserves at least 1 GiB per thread and at least `--memory-per-worker-gb` per session; these are estimates, not hard limits).
 
 The `77cbbe9` log shows why this matters: HOL-Analysis took 34m44s and its dependent HOL-Complex_Analysis took another 3m21s, under the old `-j 60 -o threads=1 -o parallel_proofs=0` policy. The total 39m dependency build used only 1.35 CPU-seconds per wall-second. More session jobs could not accelerate that dependency chain. Build options are described in the [official Isabelle options](https://github.com/isabelle-prover/mirror-isabelle/blob/master/etc/options).
 

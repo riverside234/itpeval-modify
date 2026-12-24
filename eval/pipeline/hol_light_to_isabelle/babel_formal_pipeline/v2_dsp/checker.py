@@ -19,7 +19,7 @@ from .runtime import DspConfig
 
 ProofFailure = NativeFailure  # Preserve the old exception import for callers.
 
-CHECKER_VERSION = "dsp_isabelle2026_native_p16"
+CHECKER_VERSION = "dsp_isabelle2026_native_p17"
 HEURISTICS = (
     "by auto", "by simp", "by blast", "by fastforce", "by force", "by eval",
     "by presburger", "by sos", "by arith", "by linarith", "by (auto simp: field_simps)",
@@ -35,6 +35,8 @@ HEURISTICS = (
     # No selected-target fact or completed Isabelle proof is supplied here.
     "by (auto simp: mult.commute intro: mult_left_mono mult_right_mono)",
     "by (simp only: norm_scaleR; metis abs_of_nonneg mult_right_mono mult.commute)",
+    # Not a command: the worker looks for facts that fit the goal (dsp_rules.ML).
+    "fitting facts",
 )
 
 
@@ -73,7 +75,7 @@ def failure_obligation(steps: list[dict]) -> dict:
     for field, size in (("command", 2000), ("error", 4000)):
         if field in result:
             result[field] = result[field][:size]
-    if last.get("mode") not in {"heuristic", "normalization", "hammer", "reconstruction"}:
+    if last.get("mode") not in {"heuristic", "normalization", "facts", "hammer", "reconstruction"}:
         return result
     state = last.get("source_state")
     if state is None:
@@ -106,7 +108,8 @@ def search_summary(steps: list[dict]) -> dict:
         "candidate_timeouts": sum(s.get("timeout_scope") == "candidate" for s in steps),
         "terminal_method_timeouts": sum(s.get("timeout_scope") == "terminal_method" for s in steps),
     }
-    for mode in ("heuristic", "normalization", "hammer", "reconstruction", "terminal_repair"):
+    for mode in ("heuristic", "normalization", "facts", "hammer", "reconstruction", "remaining_goals",
+                 "terminal_repair"):
         selected = [s for s in steps if s.get("mode") == mode]
         result[mode + "_attempts"] = len(selected)
         result[mode + "_successes"] = sum(bool(s.get("success")) for s in selected)

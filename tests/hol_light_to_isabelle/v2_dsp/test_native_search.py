@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from eval.pipeline.hol_light_to_isabelle.common import RESULTS_DIR, repo_path
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.native_search import (
-    NativeFailure, NativeSearch, RESULT_VERSION, imports_of, read_result,
+    NativeFailure, NativeSearch, RESULT_VERSION, WORKER_FILES, imports_of, read_result,
 )
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.runtime import DspConfig, NATIVE_DIR
@@ -111,6 +111,9 @@ class NativeSearchTests(unittest.TestCase):
         driver = (directory / "DSP_Driver.thy").read_text()
         self.assertIn('imports DSP_Native "Main"', driver)
         self.assertNotIn('imports V2Control', driver)
+        for name in WORKER_FILES:  # The parent heap holds no worker.
+            self.assertLess(driver.index(f'ML_file "{name}"'), driver.index("File.write"))
+            self.assertEqual((NATIVE_DIR / name).read_bytes(), (directory / name).read_bytes())
         request = json.loads((directory / "input.json").read_text())
         self.assertNotIn("v2_control", request["prefix"])
         self.assertNotIn("sorry", request["prefix"])
@@ -253,7 +256,7 @@ class NativeSearchTests(unittest.TestCase):
 
     def test_resources_are_available_through_the_python_package(self):
         root = importlib.resources.files("eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp") / "native"
-        for name in ("ROOT", "DSP_Native.thy", "dsp_native.ML", "dsp_sledgehammer.ML", "release_sources.json"):
+        for name in ("ROOT", "DSP_Native.thy", *WORKER_FILES, "release_sources.json"):
             self.assertTrue((root / name).is_file(), name)
         adapter = (root / "dsp_sledgehammer.ML").read_text()
         self.assertIn("SH_Some", adapter)

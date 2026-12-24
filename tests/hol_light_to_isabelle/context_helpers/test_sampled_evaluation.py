@@ -401,7 +401,7 @@ class SampledEvaluationTests(unittest.TestCase):
             self.assertIn("API prompt exceeds the configured context limit", text)
             self.assertNotIn("PRIVATE_", text)
             self.assertIn("Schedule **overlap** with a shared limit of 55 workers", summary)
-            self.assertIn("Isabelle proof worker limit 55", summary)
+            self.assertIn("Isabelle proof worker limit 15", summary)  # 60 CPUs, and four provers for each worker
             self.assertEqual(4, activity["requests"])
             self.assertEqual(2, activity["peak"])
             self.assertEqual(3, activity["search"])

@@ -10,7 +10,9 @@ from unittest.mock import Mock, patch
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import RESULTS_DIR, repo_path
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker import Checker
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import normalize_proof
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure, NativeSearch, resolve_imports
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import (
+    EARLIER_PARENT, NativeFailure, NativeSearch, WORKER_FILES, resolve_imports,
+)
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig, NATIVE_DIR
 
@@ -51,26 +53,49 @@ class NativeAuditTests(unittest.TestCase):
             native.infrastructure(deadline=time.monotonic() + 10)
             self.assertIn(name, root.read_text(encoding="utf-8"))
 
-    def test_only_compiled_sources_name_the_adapter_heap(self):
-        # The import heaps are built on this session, so a new name rebuilds them all.
+    def parent_session(self, config=DspConfig(), sources=NATIVE_DIR):
         module = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search."
+        native = NativeSearch(config)
+        with patch(module + "NATIVE_DIR", sources), patch(module + "RUNTIME_DIR", str(self.path)), patch.object(
+                native, "run_build", return_value=0):
+            return native.infrastructure(deadline=time.monotonic() + 10)
+
+    def test_a_change_to_the_worker_keeps_all_heaps(self):
+        # The import heaps are built on this session, so a new name rebuilds them all.
         sources = self.path / "native"
         shutil.copytree(NATIVE_DIR, sources)
-        native = NativeSearch(DspConfig())
-
-        def session():
-            with patch(module + "NATIVE_DIR", sources), patch(module + "RUNTIME_DIR", str(self.path)), patch.object(
-                    native, "run_build", return_value=0):
-                return native.infrastructure(deadline=time.monotonic() + 10)[1]
-
-        first = session()
-        (sources / "release_sources.json").write_text("{}", encoding="utf-8")
-        self.assertEqual(first, session())
-        with (sources / "dsp_native.ML").open("a", encoding="utf-8") as stream:
+        folder, first = self.parent_session(sources=sources)
+        self.assertEqual({"ROOT", "DSP_Native.thy"}, {path.name for path in folder.iterdir()})
+        self.assertNotIn("ML_file", (sources / "DSP_Native.thy").read_text(encoding="utf-8"))
+        for name in (*WORKER_FILES, "release_sources.json"):
+            (sources / name).write_text("changed", encoding="utf-8")
+        self.assertEqual(first, self.parent_session(sources=sources)[1])
+        self.assertNotEqual(first, self.parent_session(DspConfig(base_session="HOL-Library"), sources)[1])
+        with (sources / "DSP_Native.thy").open("a", encoding="utf-8") as stream:
             stream.write("(* changed *)\n")
-        self.assertNotEqual(first, session())
-        native = NativeSearch(DspConfig(base_session="HOL-Library"))
-        self.assertNotEqual(first, session())
+        self.assertNotEqual(first, self.parent_session(sources=sources)[1])
+
+    def test_heaps_from_before_the_worker_moved_are_reused(self):
+        folder, name = self.parent_session()
+        earlier = folder.parent / EARLIER_PARENT
+        earlier.mkdir()
+        root = (folder / "ROOT").read_text(encoding="utf-8").replace(name, "DSP_Native_" + EARLIER_PARENT)
+        (earlier / "ROOT").write_text(root, encoding="utf-8")
+        self.assertEqual((earlier, "DSP_Native_" + EARLIER_PARENT), self.parent_session())
+        self.assertEqual(["ROOT"], [path.name for path in earlier.iterdir()])  # Its own sources stay as they are.
+        self.assertNotIn(EARLIER_PARENT, self.parent_session(DspConfig(base_session="HOL-Library"))[1])
+
+    def test_a_broken_worker_is_reported_before_the_library_build(self):
+        native = NativeSearch(DspConfig())
+        with patch("eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search.RUNTIME_DIR",
+                   str(self.path)), patch.object(native, "run_build", return_value=1) as build:
+            with self.assertRaisesRegex(NativeFailure, "native worker failed to compile") as caught:
+                native.check_worker((self.path / "parent", "DSP_Native_x"), deadline=time.monotonic() + 10)
+        self.assertEqual("capability_error", caught.exception.category)
+        folder = build.call_args.args[0]
+        self.assertEqual({"ROOT", "DSP_Worker.thy", *WORKER_FILES}, {path.name for path in folder.iterdir()})
+        self.assertIn("= DSP_Native_x +", (folder / "ROOT").read_text(encoding="utf-8"))
+        self.assertIn('ML_file "dsp_native.ML"', (folder / "DSP_Worker.thy").read_text(encoding="utf-8"))
 
     def test_submillisecond_ml_limits_cannot_silently_disable_timeouts(self):
         for name in ("step_timeout_s", "hammer_timeout_s", "preplay_timeout_s"):

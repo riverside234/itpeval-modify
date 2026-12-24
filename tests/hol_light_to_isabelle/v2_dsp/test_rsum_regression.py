@@ -220,12 +220,14 @@ class RsumRegressionTests(unittest.TestCase):
             for phrase in ('bare sledgehammer is not a complete proof body',
                            # What Isabelle never repairs, and names that do not exist there.
                            'rejects it at the first step that fails', 'leave a gap instead of guessing',
-                           'Tactics of other provers do not exist', 'Never use nlinarith', 'rule method resolves',
+                           'nlinarith and omega, do not exist', 'linarith and presburger take no facts',
+                           'rule method resolves', 'only the variables after for can be instantiated',
                            # Claims that mean what was intended.
                            'types each claim on its own', 'Give a type to every variable',
-                           'have takes no fixes, assumes or shows', 'must not be an Isabelle keyword',
+                           'have takes no fixes, assumes or shows', 'End every label with a digit',
                            # Steps that search cannot find alone.
-                           'case splits, inductions or witnesses', 'sum_mono', 'derivative_eq_intros',
+                           'Search cannot find the target itself', 'case splits, inductions or witnesses',
+                           'sum.mono_neutral_left', 'one closure rule per operation',
                            'linarith treats each product as one unknown', 'sign conditions'):
                 self.assertIn(phrase, prompt.system_prompt)
 
@@ -240,10 +242,11 @@ class RsumRegressionTests(unittest.TestCase):
                 'backend_fingerprint':'test', 'session_heaps_sha256':heaps_on_disk}), patch.object(
                 parallel,'build_sessions',order.hol), patch.object(
                 parallel.NativeSearch,'infrastructure',order.adapter), patch.object(
+                parallel.NativeSearch,'check_worker',order.worker), patch.object(
                 import_cache,'prepare_import_parents',order.imports):
                 config, backend, factory = parallel.prepare_batch(self.config, self.records, plan)
                 # The import heaps compile what they need, so no other library session is built.
-                self.assertEqual([*([] if heaps_on_disk else ['hol']), 'adapter', 'imports'],
+                self.assertEqual([*([] if heaps_on_disk else ['hol']), 'adapter', 'worker', 'imports'],
                                  [name for name, *_ in order.mock_calls])
                 if not heaps_on_disk:
                     self.assertEqual({'HOL'}, order.hol.call_args.args[1])

@@ -108,8 +108,8 @@ class DspConfig:
     dependency_timeout_s: float = 7200
     context_step_timeout_s: float = 120
     step_timeout_s: float = 20
-    hammer_timeout_s: float = 60
-    preplay_timeout_s: float = 20
+    hammer_timeout_s: float = 120
+    preplay_timeout_s: float = 10
     target_timeout_s: float = 1200
     reconstruction_timeout_s: float | None = 60
     proof_completion_timeout_s: float = 300

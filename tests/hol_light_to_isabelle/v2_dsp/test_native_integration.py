@@ -10,9 +10,26 @@ import uuid
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import Checker
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import PreparedNative, proof_cases
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.runtime import DspConfig, NATIVE_DIR
-from eval.pipeline.hol_light_to_isabelle.v2_dsp.native_search import NativeSearch
+from eval.pipeline.hol_light_to_isabelle.v2_dsp.native_search import NativeSearch, copy_worker
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.preflight import control_record, preflight
 from eval.pipeline.hol_light_to_isabelle.extract_hol_light import extract_records
+
+
+def on_complex_main(row):
+    """The control record with a context that has limits and derivatives."""
+    from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.sanitize_isabelle import sanitize_target
+    template = row['isabelle_theory_template'].replace('imports Main', 'imports Complex_Main')
+    target = sanitize_target(template, row['isabelle_target_name'])
+    row.update(isabelle_theory_template=template, isabelle_statement=target.statement,
+               formal_statement=target.statement, isabelle_context_before_target=target.context_before_target,
+               isabelle_target_proof_span=list(target.proof_span), isabelle_proof_prefix=target.proof_prefix)
+    return row
+
+
+class OnlyFacts(NativeSearch):
+    """Of the optional steps, run only the search for facts that fit the goal."""
+    def request(self, record, sketch, **options):
+        return super().request(record, sketch, **{**options, 'heuristics': ('fitting facts',)})
 
 
 @unittest.skipUnless(os.environ.get("ITPEVAL_NATIVE_ISABELLE2026_CONFIG"),
@@ -128,18 +145,123 @@ class NativeIntegrationTests(unittest.TestCase):
         self.assertEqual(1, result['search_summary']['terminal_repair_successes'])
         self.assertNotIn('impI', result['isabelle_proof'])
 
-    def test_failed_terminal_method_rolls_back_partial_progress_before_hammer(self):
-        config = replace(self.config, provers=('simp',))
+    def test_repair_continues_from_the_goals_that_the_method_left(self):
+        config = replace(self.config, provers=('simp',), target_timeout_s=900)
         row = control_record('by (rule conjI)', conclusion=r'True \<and> True')
         result = Checker(config).check(row, force_hammer=True, backend_metadata=self.backend)
         self.assertTrue(result['verified'], result['verify_error'])
-        self.assertEqual(1, result['search_summary']['terminal_repair_successes'])
-        self.assertGreater(result['search_summary']['hammer_successes'], 0)
-        failed = next(s for s in result['step_results'] if s['mode']=='search' and not s['success'])
-        hammer = next(s for s in result['step_results'] if s['mode']=='hammer')
-        self.assertEqual(failed['source_state'], hammer['source_state'])
-        self.assertNotIn('rule conjI', result['isabelle_proof'])
+        repair, = (s for s in result['step_results'] if s['mode'] == 'terminal_repair')
+        self.assertEqual(('remaining_goals', True), (repair['repair_from'], repair['success']))
+        self.assertEqual(2, result['search_summary']['hammer_successes'])
+        self.assertIn('apply (rule conjI)', result['isabelle_proof'])
         self.assertTrue(result['native_search']['target_closed'])
+
+    def test_repair_returns_to_the_original_goal_if_the_method_took_a_wrong_turn(self):
+        config = replace(self.config, provers=('simp',), target_timeout_s=900)
+        sketch = 'proof -\n have h: "False \\<or> True" by (rule disjI1)\n show ?thesis using h by simp\nqed'
+        result = Checker(config).check(control_record(sketch), force_hammer=True, backend_metadata=self.backend)
+        self.assertTrue(result['verified'], result['verify_error'])
+        repairs = [s for s in result['step_results'] if s['mode'] == 'terminal_repair']
+        self.assertEqual([('remaining_goals', False), ('original_goal', True)],
+                         [(s['repair_from'], s['success']) for s in repairs])
+        self.assertNotIn('disjI1', result['isabelle_proof'])
+        self.assertIn('show ?thesis using h by simp', result['isabelle_proof'])
+
+    def test_fitting_facts_close_gaps_without_sledgehammer(self):
+        context = r'''
+definition v2_double :: "nat \<Rightarrow> nat" where "v2_double n = n + n"
+definition v2_triple :: "nat \<Rightarrow> nat" where "v2_triple n = n + n + n"
+definition v2_zero :: "(nat \<Rightarrow> nat) \<Rightarrow> bool" where "v2_zero f = (f 0 = 0)"
+lemma v2_zero_add: "v2_zero f \<Longrightarrow> v2_zero g \<Longrightarrow> v2_zero (\<lambda>x. f x + g x)"
+  sorry
+lemma v2_zero_mult: "v2_zero f \<Longrightarrow> v2_zero (\<lambda>x. c * f x)"
+  sorry
+lemma v2_hidden: "v2_zero f \<Longrightarrow> v2_zero (\<lambda>x. 2 * f x)"
+  sorry
+hide_fact v2_hidden
+'''
+        sketch = r'''proof -
+  have zero1: "sum f {1..m} = (\<Sum>i=1..n. if i \<le> m then f i else 0)"
+    if "m \<le> n" for f :: "nat \<Rightarrow> int" and m n :: nat
+    using that
+    sledgehammer
+  have double1: "(\<Sum>i=1..n. g i) = (\<Sum>i=1..n. \<Sum>j=1..n. h i j)"
+    if row1: "\<And>i. i \<in> {1..n} \<Longrightarrow> g i = (\<Sum>j=1..n. h i j)" for g :: "nat \<Rightarrow> int" and h and n :: nat
+    sledgehammer
+  have deep1: "v2_zero (\<lambda>x. 2 * (3 * (f x + 4 * (g x + 5 * f x))))" if "v2_zero f" "v2_zero g" for f g
+    using that
+    sledgehammer
+  have card1: "card A = n" if "A = g ` {1..n}" "inj_on g {1..n}" for A :: "nat set" and g and n :: nat
+    using that
+    sledgehammer
+  have def1: "(\<Sum>i\<in>A. v2_double i + v2_triple i) = (\<Sum>i\<in>A. 5 * i)" for A
+    sledgehammer
+  have both1: "v2_zero (\<lambda>x. f x + g x)" and both2: "v2_zero (\<lambda>x. 2 * g x)" if "v2_zero f" "v2_zero g" for f g
+    using that
+    sledgehammer
+  have obtain1: "a \<le> b" if less1: "a < b" for a b :: nat
+  proof -
+    obtain k where "b = Suc (a + k)"
+      using less1
+      sledgehammer
+    then show ?thesis by simp
+  qed
+  show ?thesis by simp
+qed'''
+        config = replace(self.config, provers=("dsp_nonexistent_prover",))
+
+        def check(proof):
+            return Checker(config, native_factory=OnlyFacts).check(
+                control_record(proof, extra_context=context), backend_metadata=self.backend)
+
+        result = check(sketch)
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual(0, result["search_summary"]["hammer_attempts"])
+        found = [step["command"] for step in result["step_results"] if step["success"] and step["mode"] == "facts"]
+        chain = "chain of library rules"
+        self.assertEqual([chain, chain, chain, "library equation", chain, chain, chain], found[:4] + found[5:])
+        self.assertIn("apply -\napply (rule v2_zero_add, assumption, assumption)", result["isabelle_proof"])
+        for text in (found[4], result["isabelle_proof"]):
+            for name in ("v2_double_def", "v2_triple_def"):
+                self.assertIn(name, text)
+        # Rules that take an expression apart do not count towards the three rules of a chain.
+        self.assertGreater(result["isabelle_proof"].count("rule v2_zero_"), 3)
+        for name in ("sum.mono_neutral", "rule sum", "card_image", "atomize_elim, rule less_imp_Suc_add"):
+            self.assertIn(name, result["isabelle_proof"])
+        # The hidden lemma fits one gap best, but no proof can name it.
+        self.assertTrue(all(step["success"] for step in result["step_results"] if step["mode"] == "reconstruction"))
+        false = check(sketch.replace(r'if "m \<le> n" for', r'if "n \<le> m" for'))
+        self.assertFalse(false["verified"])
+        self.assertEqual(0, false["search_summary"]["facts_successes"])
+        self.assertEqual(4, false["search_summary"]["facts_attempts"])
+
+    def test_failure_names_the_type_that_a_claim_left_open(self):
+        config = replace(self.config, provers=('dsp_nonexistent_prover',))
+        for claim, is_open in (('1 + 1 = (2::nat)', False), ('1 + 1 = 2', True)):
+            with self.subTest(claim=claim):
+                row = control_record(f'proof -\n have sum1: "{claim}"\n  sledgehammer\n show ?thesis by simp\nqed')
+                result = Checker(config).check(row, force_hammer=True, backend_metadata=self.backend)
+                self.assertFalse(result['verified'])
+                self.assertIn('1 + 1 = ', result['verify_error'])
+                self.assertEqual(is_open, "open type: 'a" in result['verify_error'], result['verify_error'])
+
+    def test_fitting_facts_cover_limits_and_derivatives(self):
+        sketch = r'''proof -
+  have derivative1: "((\<lambda>x. sin (c * x) / c) has_vector_derivative cos (c * x)) (at x)" if "c \<noteq> 0" for c x :: real
+    using that
+    sledgehammer
+  have limit1: "(\<lambda>n. 2 * f n - g n / 3) \<longlonglongrightarrow> 2 * a - b / 3"
+    if "f \<longlonglongrightarrow> a" "g \<longlonglongrightarrow> b" for f g :: "nat \<Rightarrow> real" and a b
+    using that
+    sledgehammer
+  show ?thesis by simp
+qed'''
+        config = replace(self.config, provers=("dsp_nonexistent_prover",))
+        result = Checker(config, native_factory=OnlyFacts).check(
+            on_complex_main(control_record(sketch)), backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual(0, result["search_summary"]["hammer_attempts"])
+        self.assertIn("has_real_derivative_iff_has_vector_derivative[THEN iffD1]", result["isabelle_proof"])
 
     def test_terminal_repair_preserves_local_assumptions_and_following_commands(self):
         sketch = ('proof -\n assume h: P\n have q: P using h by (rule FalseE)\n'
@@ -229,7 +351,10 @@ qed'''
         config = replace(self.config, step_timeout_s=0.1, provers=('simp',))
         row = {**timeout_hammer_case(config).record,
                'isabelle_sketch':'by (rule conjI, dsp_regression_delay)'}
-        result = Checker(config).check(row, backend_metadata=self.backend)
+        class FixedMethods(NativeSearch):
+            def request(self, record, sketch, **options):
+                return super().request(record, sketch, **{**options, 'heuristics': ('by simp',)})
+        result = Checker(config, native_factory=FixedMethods).check(row, backend_metadata=self.backend)
         self.assertTrue(result['verified'], result['verify_error'])
         stats = result['search_summary']
         self.assertEqual(1, stats['terminal_method_timeouts'])
@@ -300,12 +425,13 @@ qed'''
         case=timeout_hammer_case(config)
         class SlowNative(NativeSearch):
             def request(self,record,sketch,**options):
-                options['heuristics']=(case.candidate,)*8
+                options['heuristics']=(case.candidate,)*20
                 return super().request(record,sketch,**options)
         row=Checker(config,native_factory=SlowNative).check(case.record,backend_metadata=self.backend)
         self.assertTrue(row['verified'],row['verify_error'])
+        # Each candidate gets a quarter of the step limit, and all of them together twice that limit.
         self.assertGreaterEqual(row['search_summary']['candidate_timeouts'],1)
-        self.assertLessEqual(row['search_summary']['heuristic_attempts'],2)
+        self.assertLessEqual(row['search_summary']['heuristic_attempts'],8)
         self.assertEqual(1,row['search_summary']['hammer_successes'])
         self.assertNotIn('dsp_regression_delay',row['isabelle_proof'])
 
@@ -319,7 +445,6 @@ qed'''
         self.assertEqual(1, result['search_summary']['reconstruction_successes'])
 
     def test_pair_sum_rules_are_generic_and_preserve_pointwise_assumptions(self):
-        from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.sanitize_isabelle import sanitize_target
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker import HEURISTICS
         config = replace(self.config, provers=('dsp_nonexistent_prover',))
         cases = [
@@ -341,12 +466,8 @@ qed'''
             with self.subTest(valid=valid, candidate=candidate):
                 self.assertIn(candidate, HEURISTICS)
                 # Restate the goal. ?thesis would be a function of the bound variables here.
-                row = control_record(f'proof -\n have irrelevant: True by simp\n show "{goal}" using irrelevant\n sledgehammer\nqed', conclusion=goal)
-                template = row['isabelle_theory_template'].replace('imports Main', 'imports Complex_Main')
-                target = sanitize_target(template, row['isabelle_target_name'])
-                row.update(isabelle_theory_template=template, isabelle_statement=target.statement,
-                    formal_statement=target.statement, isabelle_context_before_target=target.context_before_target,
-                    isabelle_target_proof_span=list(target.proof_span), isabelle_proof_prefix=target.proof_prefix)
+                row = on_complex_main(control_record(
+                    f'proof -\n have irrelevant: True by simp\n show "{goal}" using irrelevant\n sledgehammer\nqed', conclusion=goal))
                 class RuleNative(NativeSearch):
                     def request(self, record, sketch, **options):
                         options['heuristics'] = (candidate,)
@@ -463,6 +584,7 @@ qed'''
         theory = "DSP_Reconstruction_Test"
         source = NATIVE_DIR / "checks" / (theory + ".thy")
         shutil.copyfile(source, directory / source.name)
+        copy_worker(directory)
         session = "DSP_Reconstruction_Test_" + uuid.uuid4().hex
         (directory / "ROOT").write_text(
             f"session {session} = {parent_session} +\n"
@@ -640,6 +762,14 @@ qed'''
         self.assertEqual("preplayed", settings["reconstruction_source"])
         self.assertGreater(int(settings["preplayed_count"]), 0)
         self.assertTrue(result["native_search"]["target_closed"])
+
+    def test_context_may_hide_constants_that_the_library_has_lost(self):
+        context = ('definition v2_extra :: nat where "v2_extra = 1"\n'
+                   'hide_const (open) UnivPoly.coeff  v2_extra\nhide_const (open) Module.smult\n')
+        # The name is a free Boolean variable here. The constant of type nat would be a type error.
+        row = control_record("by simp", extra_context=context, conclusion=r"v2_extra \<or> \<not> v2_extra")
+        result = Checker(self.config).check(row, backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
 
     def test_imported_smt_setting_does_not_enable_oracle_proofs(self):
         row = control_record("by (smt)", extra_context="declare [[smt_oracle = true]]\n")

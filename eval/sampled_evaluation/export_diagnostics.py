@@ -34,7 +34,8 @@ RESULT_FIELDS = ("sketch_prompt_version", "sketch_error", "failure_category", "i
                  "isabelle_translation", "search_summary", "verify_duration_seconds")
 FAILURE_FIELDS = ("hol_light_proof", "draft", "failed_obligation", "proof_completion")
 USAGE_FIELDS = ("input_tokens", "cached_tokens", "output_tokens", "sketch_s", "translation_s", "verify_s")
-STEP_FIELDS = ("mode", "line", "source_state", "duration_seconds", "timeout_scope", "repair_reason", "command")
+STEP_FIELDS = ("mode", "line", "source_state", "duration_seconds", "timeout_scope", "repair_reason", "repair_from",
+               "command")
 COMMAND_CHARS = 2000
 ERROR_CHARS = 3000
 CANDIDATE_CHARS = 400  # The proof methods tried on one gap mostly repeat the same goal.
@@ -64,7 +65,8 @@ def _failed_steps(record):
             continue
         row = {name: step[name] for name in STEP_FIELDS if step.get(name) not in (None, "")}
         row["command"] = _clip(row.get("command", ""), COMMAND_CHARS)
-        limit = CANDIDATE_CHARS if step.get("mode") in {"heuristic", "normalization"} else ERROR_CHARS
+        limit = (CANDIDATE_CHARS if step.get("mode") in {"heuristic", "normalization", "facts", "remaining_goals"}
+                 else ERROR_CHARS)
         row["error"] = _clip(step.get("error") or "", limit)
         steps.append(row)
     return steps

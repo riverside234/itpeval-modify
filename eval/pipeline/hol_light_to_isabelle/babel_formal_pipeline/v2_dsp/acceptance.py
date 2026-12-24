@@ -11,7 +11,7 @@ from ..common import fingerprint
 from ..sanitize_isabelle import sanitize_target
 from .checker import Checker
 from .export_dsp import export_record
-from .native_search import NativeFailure, NativeSearch, build_diagnostics, build_error
+from .native_search import NativeFailure, NativeSearch, build_diagnostics, build_error, copy_worker
 from .preflight import control_record
 from .runtime import DspConfig, NATIVE_DIR
 
@@ -236,6 +236,7 @@ def run_proof_case(case: ProofCase, *, config: DspConfig, backend: dict, parent,
 def run_fixture(config: DspConfig, parent, directory: Path) -> dict:
     directory.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(FIXTURE, directory / FIXTURE.name)
+    copy_worker(directory)
     session = "DSP_Acceptance_" + uuid.uuid4().hex
     (directory / "ROOT").write_text(f"session {session} = {parent[1]} +\n"
         "  options [document = false]\n  theories DSP_Reconstruction_Test\n", encoding="utf-8")

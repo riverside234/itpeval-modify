@@ -133,7 +133,8 @@ class ExperimentTests(unittest.TestCase):
         class Build:
             """The plain Isabelle build of the direct translation."""
             def __init__(self, config):
-                pass
+                # Settings of the proof search must not reach ITPEval's check, or its saved results expire.
+                test.assertEqual((1, 1200), (config.threads, config.target_timeout_s))
 
             def encode_symbols(self, text):
                 return text.replace("\u2200", "\\<forall>")

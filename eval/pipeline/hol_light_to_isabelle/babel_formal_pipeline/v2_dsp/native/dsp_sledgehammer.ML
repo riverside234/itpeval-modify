@@ -5,6 +5,7 @@ struct
 
 exception No_Reconstruction of string;
 exception Hammer_Timeout;
+exception Replayed;  (* Stops the other provers. It never leaves search. *)
 
 fun sendbacks trees =
   maps (fn XML.Elem ((name, _), body) =>
@@ -50,18 +51,72 @@ fun fact_hints proof =
       (if has "scaleR" andalso has "norm" then ["norm_scaleR"] else []);
   in filter (can (Proof_Context.get_thms ctxt)) wanted end;
 
-fun search report {provers, hammer_timeout, preplay_timeout} state =
+(* The command in "cvc5: Try this: by (metis foo) (12 ms)", which reports a proof that
+   Isabelle has replayed. The line of a failed or timed-out replay ends in another way. *)
+fun replayed_command message =
+  (case first_field "Try this: " message of
+    SOME (_, line) =>
+      if String.isSuffix " ms)" line orelse String.isSuffix " s)" line then
+        Substring.full line
+        |> Substring.dropr (fn c => c <> #"(") |> Substring.dropr (member (op =) [#"(", #" "])
+        |> Substring.string |> SOME
+      else NONE
+  | NONE => NONE);
+
+(* The result of a search that was not stopped: every reconstruction that Isabelle replayed. *)
+fun all_reconstructions report proof diagnostics (outcome, message) =
+  let
+    val count = Thm.nprems_of (#goal (Proof.goal proof));
+    val preplayed =
+      (case outcome of
+        Sledgehammer.SH_Some (_, results) => results
+      | _ => []);
+    val played_count = length (filter (fn (_, (Sledgehammer_Proof_Methods.Played _, _)) => true
+      | _ => false) preplayed);
+    val native_outcome = Sledgehammer.short_string_of_sledgehammer_outcome outcome;
+    val before_reconstruction = diagnostics @
+      [("native_outcome", native_outcome), ("native_message", message),
+       ("preplay_count", string_of_int (length preplayed)),
+       ("preplayed_count", string_of_int played_count),
+       ("preplay_results", cat_lines (map (fn (meth, (played, _)) =>
+         Sledgehammer_Proof_Methods.string_of_proof_method [] meth ^ ": " ^
+         Sledgehammer_Proof_Methods.string_of_play_outcome played) preplayed))];
+    val _ = report before_reconstruction;
+    val (raw_candidates, source) = reconstructions count outcome;
+    val candidates = distinct (op =) raw_candidates;
+    val settings = before_reconstruction @
+      [("reconstruction_source", source), ("candidate_count", string_of_int (length candidates))];
+    val _ = report settings;
+    val _ = (case outcome of Sledgehammer.SH_TimeOut => raise Hammer_Timeout | _ => ());
+    val _ = if null candidates then raise No_Reconstruction
+      ("native Sledgehammer returned no usable reconstruction; outcome=" ^ native_outcome ^
+       ", preplays=" ^ string_of_int (length preplayed) ^
+       ", played=" ^ string_of_int played_count ^ ", source=" ^ source) else ();
+  in
+    {candidates = candidates, settings = settings, stopped = false}
+  end;
+
+fun search report {provers, hammer_timeout, preplay_timeout, time_limit, stop_at_first} state =
   let
     val proof = Toplevel.proof_of state;
+    (* With one thread Isabelle runs the provers in sequence and cannot stop them. *)
+    val stop = stop_at_first andalso Future.relevant [(), ()];
     val hints = fact_hints proof;
     val fact_override: Sledgehammer_Fact.fact_override =
       {add = map (fn name => (Facts.named name, [])) hints, del = [], only = false};
     val raw = [("timeout", Real.toString hammer_timeout),
                ("preplay_timeout", Real.toString preplay_timeout),
+               (* Isabelle's own number of slices is fixed when HOL is compiled, for the threads of that
+                  build. With fewer threads every prover would get a fraction of a second. Here a slice
+                  lasts 2.5 seconds, unless that leaves less than Isabelle's 24 slices per thread. *)
+               ("slices", string_of_int (Multithreading.max_threads () *
+                 Int.max (24, Real.round (hammer_timeout / 2.5)))),
                (* Imported theory defaults must not switch a proof gap to falsification/abduction. *)
                ("falsify", "false"), ("abduce", "0"),
                ("try0", "false"), ("learn", "false"), ("fact_filter", "mepo"),
-               ("isar_proofs", "false"), ("max_proofs", "4")]
+               ("isar_proofs", "false"),
+               (* The count includes proofs that Isabelle cannot replay. *)
+               ("max_proofs", if stop then "16" else "4")]
       @ (if null provers then [] else [("provers", space_implode " " provers)]);
     val params = Sledgehammer_Commands.default_params (Proof.theory_of proof) raw;
     val goal_text = Syntax.string_of_term (Proof.context_of proof) (search_goal proof)
@@ -75,42 +130,41 @@ fun search report {provers, hammer_timeout, preplay_timeout} state =
        ("caller_pide_enabled", Bool.toString (Print_Mode.PIDE_enabled ()))];
     val _ = report initial;
     val messages = Synchronized.var "DSP_Sledgehammer.messages" ([]: string list);
+    val replayed = Synchronized.var "DSP_Sledgehammer.replayed" (NONE: (string * string) option);
     fun clean message = XML.content_of (YXML.parse_body message);
-    fun capture message = Synchronized.change messages (fn previous =>
-      if length previous < 32 then clean message :: previous else previous);
-    val returned = Exn.capture (fn () => Sledgehammer.run_sledgehammer params
-      Sledgehammer_Prover.Normal (SOME capture) 1 fact_override proof) ();
-    val captured = [("native_messages", cat_lines (rev (Synchronized.value messages)))];
-    val _ = report (initial @ captured);
-    val (_, (outcome, message)) = Exn.release returned;
-    val count = Thm.nprems_of (#goal (Proof.goal proof));
-    val preplayed =
-      (case outcome of
-        Sledgehammer.SH_Some (_, results) => results
-      | _ => []);
-    val played_count = length (filter (fn (_, (Sledgehammer_Proof_Methods.Played _, _)) => true
-      | _ => false) preplayed);
-    val native_outcome = Sledgehammer.short_string_of_sledgehammer_outcome outcome;
-    val before_reconstruction = initial @ captured @
-      [("native_outcome", native_outcome), ("native_message", clean message),
-       ("preplay_count", string_of_int (length preplayed)),
-       ("preplayed_count", string_of_int played_count),
-       ("preplay_results", cat_lines (map (fn (meth, (played, _)) =>
-         Sledgehammer_Proof_Methods.string_of_proof_method [] meth ^ ": " ^
-         Sledgehammer_Proof_Methods.string_of_play_outcome played) preplayed))];
-    val _ = report before_reconstruction;
-    val (raw_candidates, source) = reconstructions count outcome;
-    val candidates = distinct (op =) raw_candidates;
-    val diagnostics = before_reconstruction @
-      [("reconstruction_source", source), ("candidate_count", string_of_int (length candidates))];
-    val _ = report diagnostics;
-    val _ = (case outcome of Sledgehammer.SH_TimeOut => raise Hammer_Timeout | _ => ());
-    val _ = if null candidates then raise No_Reconstruction
-      ("native Sledgehammer returned no usable reconstruction; outcome=" ^ native_outcome ^
-       ", preplays=" ^ string_of_int (length preplayed) ^
-       ", played=" ^ string_of_int played_count ^ ", source=" ^ source) else ();
+    fun capture raw_message =
+      let val message = clean raw_message in
+        Synchronized.change messages (fn previous =>
+          if length previous < 32 then message :: previous else previous);
+        (case (stop, replayed_command message) of
+          (true, SOME command) =>
+            (Synchronized.change replayed (fn NONE => SOME (message, command) | found => found);
+             raise Replayed)
+        | _ => ())
+      end;
+    val returned = Exn.capture (Timeout.apply (Time.fromReal time_limit) (fn () =>
+      Sledgehammer.run_sledgehammer params
+        Sledgehammer_Prover.Normal (SOME capture) 1 fact_override proof)) ();
+    val captured = initial @ [("native_messages", cat_lines (rev (Synchronized.value messages)))];
+    val _ = report captured;
   in
-    (candidates, diagnostics)
+    (case (returned, Synchronized.value replayed) of
+      (Exn.Exn exn, SOME (message, command)) =>
+        let
+          (* The provers that were stopped can hide Replayed behind an exception of their own. *)
+          val _ = if Exn.is_interrupt_proper exn then Exn.reraise exn else ();
+          val prover = (case first_field ": " message of SOME (name, _) => name | NONE => "");
+          val (source, preplays) =
+            if Sledgehammer_Prover_Tactic.is_tactic_prover prover then ("native_tactic", "0")
+            else ("preplayed", "1");
+          val settings = captured @
+            [("native_outcome", "some"), ("native_message", message), ("preplay_count", preplays),
+             ("preplayed_count", preplays), ("reconstruction_source", source), ("candidate_count", "1")];
+        in {candidates = [command], settings = settings, stopped = true} end
+    | (Exn.Exn (Timeout.TIMEOUT _), NONE) => raise Hammer_Timeout
+    | _ =>
+        let val (_, (outcome, message)) = Exn.release returned
+        in all_reconstructions report proof captured (outcome, clean message) end)
   end;
 
 end;

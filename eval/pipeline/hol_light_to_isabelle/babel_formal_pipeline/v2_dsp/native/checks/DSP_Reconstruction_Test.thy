@@ -2,6 +2,10 @@ theory DSP_Reconstruction_Test
   imports DSP_Native
 begin
 
+ML_file "dsp_rules.ML"
+ML_file "dsp_sledgehammer.ML"
+ML_file "dsp_native.ML"
+
 (* Typed adapter fixtures test command transport, not theorem truth.
    The native control tests separately require actual search, gap closure and target completion. *)
 ML \<open>

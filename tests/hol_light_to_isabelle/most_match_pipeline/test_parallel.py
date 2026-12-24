@@ -15,13 +15,16 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import rep
 
 
 class ParallelTests(unittest.TestCase):
-    def test_limits_and_single_thread_per_parallel_worker(self):
+    def test_limits_change_the_workers_and_not_their_threads(self):
         with patch.object(parallel, 'available_cpus', return_value=64), patch.object(parallel, 'available_memory_bytes', return_value=512*1024**3):
-            plan = parallel.plan_parallel(DspConfig(threads=4), workers=60)
-            self.assertEqual((60, 1), (plan.workers, plan.threads_per_worker))
+            for requested, workers in ((60, 16), (16, 16), (4, 4), (1, 1)):
+                plan = parallel.plan_parallel(DspConfig(threads=4), workers=requested)
+                self.assertEqual((workers, 4), (plan.workers, plan.threads_per_worker))
+            self.assertEqual((8, 8), tuple(parallel.plan_parallel(
+                DspConfig(), workers=60, threads_per_worker=8).metadata()[name] for name in ('workers', 'threads_per_worker')))
             with patch.object(parallel, 'available_memory_bytes', return_value=16*1024**3):
-                self.assertEqual(4, parallel.plan_parallel(DspConfig(), workers=60).workers)
-            self.assertEqual(4, parallel.plan_parallel(DspConfig(), workers=1).threads_per_worker)
+                plan = parallel.plan_parallel(DspConfig(threads=4), workers=60)
+                self.assertEqual((4, 4), (plan.workers, plan.threads_per_worker))
             for workers in (0, -1, 61, True, 2.5):
                 with self.assertRaises(ValueError):
                     parallel.plan_parallel(DspConfig(), workers=workers)
@@ -32,7 +35,7 @@ class ParallelTests(unittest.TestCase):
     def test_dependency_build_has_independent_thread_and_job_budget(self):
         with patch.object(parallel, 'available_cpus', return_value=128), patch.object(parallel, 'available_memory_bytes', return_value=450*1024**3):
             plan = parallel.plan_parallel(DspConfig(), workers=60)
-            self.assertEqual((60, 1, 8, 8), (plan.workers, plan.threads_per_worker, plan.dependency_jobs, plan.dependency_threads))
+            self.assertEqual((32, 4, 8, 8), (plan.workers, plan.threads_per_worker, plan.dependency_jobs, plan.dependency_threads))
             limited = parallel.plan_parallel(DspConfig(), workers=60, dependency_jobs=60, dependency_threads=16)
             self.assertEqual((8, 16), (limited.dependency_jobs, limited.dependency_threads))
             for option in ('dependency_jobs', 'dependency_threads'):

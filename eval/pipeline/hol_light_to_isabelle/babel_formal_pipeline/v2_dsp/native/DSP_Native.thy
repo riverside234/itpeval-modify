@@ -2,8 +2,8 @@ theory DSP_Native
   imports Main
 begin
 
-(* Trusted infrastructure only: no dataset theories or target facts are imported. *)
-ML_file "dsp_sledgehammer.ML"
-ML_file "dsp_native.ML"
+(* The parent of every job and import heap. No dataset theories or target facts are imported.
+   Keep this theory empty: any change to it rebuilds all import heaps. Each job loads the worker,
+   the ML files of this folder, itself. *)
 
 end

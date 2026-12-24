@@ -24,6 +24,13 @@ MAX_INSPECT_FACTS = 32
 MAX_SIGNATURE_BYTES = 6000
 FACT_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9'-]*(?:\.[A-Za-z_][A-Za-z_0-9'-]*)*")
 
+# The worker's code. Every job compiles it in a few seconds. No heap contains it, so a
+# change to the worker rebuilds nothing.
+WORKER_FILES = ("dsp_rules.ML", "dsp_sledgehammer.ML", "dsp_native.ML")
+# Heaps built before the worker moved into the jobs have this parent. Isabelle needs over an
+# hour to build them all, and they still work: the older worker in the parent is never called.
+EARLIER_PARENT = "f8cbfbdb3ae49f80"
+
 
 class NativeFailure(RuntimeError):
     def __init__(self, category: str, message: str, *, details: dict | None = None):
@@ -264,6 +271,13 @@ def quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def copy_worker(directory: Path) -> str:
+    """Put the worker into a theory's folder. The theory loads it with the returned commands."""
+    for name in WORKER_FILES:
+        shutil.copyfile(NATIVE_DIR / name, directory / name)
+    return "".join(f"ML_file {quote(name)}\n" for name in WORKER_FILES)
+
+
 def read_inspected_facts(node: ET.Element, names: list[str], *, success: bool) -> list[dict]:
     if node.get("schema") != FACTS_VERSION or node.get("boundary") != "before_oracle":
         raise NativeFailure("protocol_error", "invalid fact inspection version or context boundary")
@@ -421,33 +435,47 @@ class NativeSearch:
             raise NativeFailure(category, build_error(str(exc), details), details=details) from exc
 
     def infrastructure(self, *, deadline: float) -> tuple[Path, str]:
-        sources = [path for path in NATIVE_DIR.iterdir() if path.suffix in {".thy", ".ML"}]
+        """Build the parent that all jobs and import heaps share."""
+        source = NATIVE_DIR / "DSP_Native.thy"
         session = (" = " + quote(self.config.base_session) +
                    " +\n  options [document = false, threads = 1, parallel_proofs = 0, timeout_scale = 1.0]\n"
                    "  theories DSP_Native (global)\n")
-        # Name the session after what Isabelle compiles. A change to the Python code
-        # then keeps this heap and every import heap built on it.
-        identity = fingerprint({"session": session, "sources": {path.name: hash_file(path) for path in sources}})[:16]
+        # The name follows what Isabelle compiles, because every import heap depends on it.
+        identity = fingerprint({"session": session, "source": hash_file(source)})[:16]
+        folder = repo_path(RUNTIME_DIR) / "infrastructure"
+        earlier = folder / EARLIER_PARENT / "ROOT"
+        if earlier.is_file() and earlier.read_text(encoding="utf-8") == f"session DSP_Native_{EARLIER_PARENT}{session}":
+            identity = EARLIER_PARENT
         name = "DSP_Native_" + identity
-        directory = repo_path(RUNTIME_DIR) / "infrastructure" / identity
+        directory = folder / identity
         directory.mkdir(parents=True, exist_ok=True)
-        for source in sources:
-            destination = directory / source.name
-            if not destination.is_file() or destination.read_bytes() != source.read_bytes():
-                shutil.copyfile(source, destination)
-        root = "session " + name + session
-        # Another run may be reading this shared ROOT. Leave a current one alone.
-        destination = directory / "ROOT"
-        if not destination.is_file() or destination.read_text(encoding="utf-8") != root:
-            write_bytes(destination, root.encode("utf-8"))
+        # Another run may be reading these shared files. Leave current ones alone.
+        if identity != EARLIER_PARENT:
+            for path, data in ((directory / source.name, source.read_bytes()),
+                               (directory / "ROOT", f"session {name}{session}".encode("utf-8"))):
+                if not path.is_file() or path.read_bytes() != data:
+                    write_bytes(path, data)
         # isabelle build validates heap freshness; no success marker substitutes for that check.
-        code = self.run_build(directory, name, timeout_s=self.config.startup_timeout_s,
-                              deadline=deadline, heap=True)
+        self.compile(directory, name, "native infrastructure failed to compile", deadline=deadline, heap=True)
+        return directory, name
+
+    def compile(self, directory: Path, session: str, message: str, **options) -> None:
+        code = self.run_build(directory, session, timeout_s=self.config.startup_timeout_s, **options)
         if code:
             details = build_diagnostics(directory, code)
-            raise NativeFailure("capability_error", build_error("native infrastructure failed to compile", details),
-                                details=details)
-        return directory, name
+            raise NativeFailure("capability_error", build_error(message, details), details=details)
+
+    def check_worker(self, parent: tuple[Path, str], *, deadline: float) -> None:
+        """Compile the worker once, so that an error in it shows before a long library build."""
+        identity = fingerprint({"parent": parent[1], **{name: hash_file(NATIVE_DIR / name) for name in WORKER_FILES}})[:16]
+        directory = repo_path(RUNTIME_DIR) / "worker" / identity
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "DSP_Worker.thy").write_text(
+            "theory DSP_Worker imports DSP_Native\nbegin\n" + copy_worker(directory) + "end\n", encoding="utf-8")
+        session = "DSP_Worker_" + identity
+        (directory / "ROOT").write_text(f"session {session} = {parent[1]} +\n  options [document = false]\n"
+                                        "  theories DSP_Worker\n", encoding="utf-8")
+        self.compile(directory, session, "native worker failed to compile", deadline=deadline, parent_dir=parent[0])
 
     def job_parent(self, resolution, *, deadline):
         return self.infrastructure(deadline=deadline)
@@ -542,8 +570,9 @@ class NativeSearch:
             ' +\n  options [document = false]\n' + dependencies + '  theories DSP_Driver\n', encoding="utf-8")
         # A request-specific marker separates worker/session startup from proof search.
         ready_name = "ready-" + request["request_id"]
+        load_worker = copy_worker(directory)
         driver = ('theory DSP_Driver imports DSP_Native ' + " ".join(quote(x) for x in imports) +
-                  '\nbegin\n' + r'ML \<open>' + '\n' +
+                  '\nbegin\n' + load_worker + r'ML \<open>' + '\n' +
                   'val _ = File.write (Path.explode "' + ready_name + '") "ready";\n' +
                   r'val _ = DSP_Native.run \<^theory> "request.xml" "result.xml";' + '\n' +
                   r'\<close>' + '\nend\n')

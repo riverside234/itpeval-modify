@@ -281,7 +281,7 @@ def summarize_results(records: list[dict], *, mode: str, expected=None, expected
     # Only count the current check's steps. Replay-only rows may also carry
     # historical native_search metadata from an earlier verification.
     steps = [row.get("step_results") or [] for row in records]
-    gap_modes = {"heuristic", "normalization", "hammer", "reconstruction", "terminal_repair"}
+    gap_modes = {"heuristic", "normalization", "facts", "hammer", "reconstruction", "terminal_repair"}
     summary["search_activity"] = {
         "samples_with_native_search": sum(any(s.get("mode") in gap_modes | {"search"}
                                               for s in sample) for sample in steps),

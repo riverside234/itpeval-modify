@@ -58,7 +58,10 @@ def plan_parallel(config, *, workers=1, threads_per_worker=None, memory_per_work
                   dependency_jobs=None, dependency_threads=None):
     if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= MAX_WORKERS:
         raise ValueError("workers must be an integer between 1 and 60")
-    threads = threads_per_worker if threads_per_worker is not None else (1 if workers > 1 else config.threads)
+    cpus, memory = available_cpus(), available_memory_bytes()
+    # Sledgehammer runs one prover per thread. CPUs and memory limit the number of workers but not the threads,
+    # so that every run searches in the same way. Saved proof checks also belong to one number of threads.
+    threads = threads_per_worker if threads_per_worker is not None else config.threads
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError("threads_per_worker must be a positive integer")
     if (isinstance(memory_per_worker_gb, bool) or not isinstance(memory_per_worker_gb, (int, float))
@@ -67,15 +70,13 @@ def plan_parallel(config, *, workers=1, threads_per_worker=None, memory_per_work
     for name, value in (("dependency_jobs", dependency_jobs), ("dependency_threads", dependency_threads)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
             raise ValueError(name + " must be a positive integer")
-    cpus, memory = available_cpus(), available_memory_bytes()
     effective = min(workers, max(1, cpus // threads))
     if memory is not None and workers > 1:
         capacity = int(memory // (memory_per_worker_gb * 1024**3))
         if capacity < 1:
             raise ValueError("available memory is below the requested per-worker reserve")
         effective = min(effective, capacity)
-    # A few large session builds need internal parallelism. The theorem workers'
-    # single-thread policy must not make HOL-Analysis a single-thread build.
+    # A few large session builds need more internal parallelism than the theorem workers.
     dep_threads = min(dependency_threads or 8, cpus)
     if memory is not None:
         dep_threads = min(dep_threads, max(1, int(memory // 1024**3)))
@@ -92,7 +93,8 @@ def plan_parallel(config, *, workers=1, threads_per_worker=None, memory_per_work
 
 def add_parallel_arguments(parser, *, worker_help="Native verification workers, 1..60; effective count is CPU/memory limited"):
     parser.add_argument("--workers", type=int, default=1, help=worker_help)
-    parser.add_argument("--threads-per-worker", type=int, help="Default 1 with parallel jobs; otherwise config.threads")
+    parser.add_argument("--threads-per-worker", type=int,
+                        help="Provers that each worker runs at once (default: threads in the config)")
     parser.add_argument("--memory-per-worker-gb", type=float, default=4.0, help="Admission budget per native job, not a hard OS memory limit")
     parser.add_argument("--dependency-jobs", type=int, help="Concurrent library builds (default up to 8; CPU/memory limited)")
     parser.add_argument("--dependency-threads", type=int, help="Threads per library build (default up to 8; independent of theorem workers)")
@@ -188,11 +190,14 @@ def build_sessions(config, sessions, plan, *, directory=None):
 
 
 def prepare_adapter(config, backend, plan, *, directory=None):
-    """Compile the native adapter. The first run of an installation also builds HOL."""
+    """Build the jobs' parent and compile the worker. The first run of an installation also builds HOL."""
     if not backend.get("session_heaps_sha256"):
         # HOL needs the library limits, which are longer than one target's limit.
         build_sessions(config, {config.base_session}, plan, directory=directory)
-    return NativeSearch(config).infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+    native = NativeSearch(config)
+    parent = native.infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+    native.check_worker(parent, deadline=time.monotonic() + config.target_timeout_s)
+    return parent
 
 
 def needs_import_heaps(records):
