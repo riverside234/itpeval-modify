@@ -24,6 +24,7 @@ PROOF_PHASES = {
     "heuristic": "proof method",
     "normalization": "goal normalization",
     "facts": "fitting facts",
+    "simplification": "goal simplification",
     "terminal_repair": "terminal method repair",
     "target": "target closure",
 }

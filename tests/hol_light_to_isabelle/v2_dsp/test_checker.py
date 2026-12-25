@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from eval.pipeline.hol_light_to_isabelle.common import RESULTS_DIR, read_jsonl, repo_path, write_jsonl
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker import search_summary
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import CHECKER_VERSION, Checker, HEURISTICS
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.prove import prove_sketches
@@ -67,6 +68,15 @@ class CheckerTests(unittest.TestCase):
         # Under another name, the worker would run this entry as a proof command, which always fails.
         worker = (NATIVE_DIR / "dsp_native.ML").read_text(encoding="utf-8")
         self.assertIn(f'name = "{HEURISTICS[-1]}"', worker)
+
+    def test_the_summary_shows_where_the_time_went(self):
+        steps = [{"mode": "facts", "success": False, "duration_seconds": "4.1"},
+                 {"mode": "hammer", "success": False, "duration_seconds": "120.0"},
+                 {"mode": "hammer", "success": True, "duration_seconds": "33.31"}]
+        stats = search_summary(steps)
+        self.assertEqual((4.1, 153.3, [33.3]), (stats["facts_seconds"], stats["hammer_seconds"],
+                                                stats["hammer_success_seconds"]))
+        self.assertNotIn("heuristic_seconds", stats)
 
     def test_forced_hammer_gate_bypasses_heuristics(self):
         self.assertTrue(self.check(force_hammer=True)["verified"])

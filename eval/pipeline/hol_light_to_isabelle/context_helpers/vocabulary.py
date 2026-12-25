@@ -15,7 +15,12 @@ ISABELLE_NAME = re.compile(r"""\A\w+\s*(?:\\<\^marker>\\<open>.*?\\<close>\s*)?(
                            r"([A-Za-z_][\w']*)", re.S)
 MIXFIX = re.compile(r'\(\s*(?:(?:infix[lr]?|binder)\s+)?(?:"([^"]+)"|\\<open>(.+?)\\<close>)\s*(?=[\[\d)])')
 DEFINING_KINDS = {"definition", "abbreviation", "fun", "primrec", "datatype", "type_synonym", "inductive",
-                  "inductive_set", "function", "record", "notation", "locale", "class"}
+                  "inductive_set", "function", "record", "notation", "locale", "class", "coinductive",
+                  "coinductive_set", "codatatype", "partial_function", "lift_definition", "typedef", "quotient_type"}
+INSTANCE_TYPE = re.compile(r"\Ainstantiation\s+([A-Za-z_][\w']*)")
+# In definition distance_def: "distance A B = ..." the constant is on the left of the equation. A short word
+# there is an argument of an operator.
+NAMED_EQUATION = re.compile(r"""\A\s*(?:\[[^\]]*\]\s*)?:\s*(?:"|\\<open>)\s*\(*([A-Za-z_][\w']{2,})""")
 
 
 class Vocabulary:
@@ -102,6 +107,10 @@ def isabelle_introduced(snippet):
     text = snippet.text
     declared = ISABELLE_NAME.match(text)
     names = [] if snippet.kind == "notation" else [declared[1] if declared else snippet.name]
+    if snippet.kind == "definition" and declared:
+        names += NAMED_EQUATION.findall(text[declared.end():])
+    # The operations of a type class belong to the type that the block instantiates.
+    names += INSTANCE_TYPE.findall(snippet.block)
     if snippet.kind == "datatype":
         names += re.findall(r"[=|]\s*(?:\w+\s*:\s*)?([A-Za-z_][\w']*)", text)
     elif snippet.kind in {"fun", "function", "primrec", "inductive", "inductive_set"}:

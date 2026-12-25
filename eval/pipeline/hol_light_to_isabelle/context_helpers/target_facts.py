@@ -12,14 +12,16 @@ from ..babel_formal_pipeline.common import repo_path, sha256
 from ..most_match_pipeline.common import SOURCE as MOST_MATCH_SOURCE
 from ..isabelle_references import (ReferenceProofs, aligned_isabelle_proof, has_reference_proofs,
                                    proof_context, snapshot_references)
+from .afp_imports import afp_references
 from .datasets import aligned_topic
 from ..most_match_pipeline.context import (IDENTIFIER, STOP, identifiers, imported_references, isabelle_snippets,
-                                          with_reference_proof)
+                                          theory_header, with_reference_proof)
 from .selection import Selection
-from .vocabulary import Vocabulary, target_vocabulary
+from .vocabulary import DEFINING_KINDS, Vocabulary, target_vocabulary
 
 
 FACT_KINDS = {"lemma", "theorem", "corollary", "proposition", "lemmas"}
+FURTHER_FACTS = "Further facts in scope, by name only"
 
 
 @dataclass
@@ -29,6 +31,7 @@ class TargetCandidates:
     vocabulary: Vocabulary
     definitions: list
     facts: dict  # requested name -> (snippet, matching HOL Light name, score)
+    further_names: list  # the next facts in the ranking, for a list without statements
     fact_count: int
     imports: dict
     proof_sources: dict | None
@@ -80,8 +83,16 @@ def candidates(record, hints, helper_statements, config, *, dataset_root):
         extra_roots=(snapshot / "hol" / "stmts" / "isabelle",),
         max_files=config.max_import_files, max_chars=config.max_import_chars,
         proof_sources=proof_sources, target_name=record["isabelle_target_name"])
+    missing = set(import_info["unresolved_imports"])
+    exported, sources, skipped = afp_references(
+        [name for name in theory_header(context.prefix)[1] if name in missing],
+        max_files=config.max_import_files, max_chars=config.max_import_chars)
+    imported += exported
+    if sources or skipped:
+        import_info["afp"] = {"sources": sources, "skipped_imports": skipped}
+    # A later lemma can have the name of an earlier definition, which stays visible.
     blocked = set(forbidden_fact_names(context))
-    available = [item for item in [*local, *imported] if item.name not in blocked]
+    available = [item for item in [*local, *imported] if item.kind in DEFINING_KINDS or item.name not in blocked]
     direct = identifiers(record["hol_light_proof"])
     hint_names = {}
     for hint in hints:
@@ -89,7 +100,7 @@ def candidates(record, hints, helper_statements, config, *, dataset_root):
 
     # The definitions behind the oracle come first, then those that the HOL Light proof names.
     vocabulary = target_vocabulary(available)
-    definitions = vocabulary.needed(context.statement, depth=2)
+    definitions = vocabulary.needed(context.statement, depth=4)
     named_by_source = direct | hint_names.keys()
     definitions += [item for item in vocabulary.definitions
                     if item not in definitions and item.name.casefold() in named_by_source]
@@ -109,14 +120,20 @@ def candidates(record, hints, helper_statements, config, *, dataset_root):
     ranked.sort(key=lambda entry: entry[0])
     # Qualified imported lookup avoids resolving a short name to an unrelated
     # local fact. Deduplicate requests, keeping the highest-ranked provenance.
-    shortlist = {}
+    shortlist, further = {}, {}
     for _, item, named, score in ranked:
         requested = Path(item.origin).stem + "." + item.name if item.origin else item.name
-        if FACT_NAME.fullmatch(requested):
-            shortlist.setdefault(requested, (item, named, score))
-            if len(shortlist) >= config.max_fact_candidates:
-                break
-    return TargetCandidates(scopes, vocabulary, definitions, shortlist, len(ranked), import_info, proof_sources)
+        if not FACT_NAME.fullmatch(requested) or requested in shortlist:
+            continue
+        if len(shortlist) < config.max_fact_candidates:
+            shortlist[requested] = (item, named, score)
+        elif len(further) < config.max_fact_names:
+            further[item.name] = None
+        else:
+            break
+    known = {item.name for item, _, _ in shortlist.values()}
+    return TargetCandidates(scopes, vocabulary, definitions, shortlist, [name for name in further if name not in known],
+                            len(ranked), import_info, proof_sources)
 
 
 def select_target(target, *, budget, inspection=None):
@@ -156,11 +173,6 @@ def select_target(target, *, budget, inspection=None):
             example = replace(candidate, proof_example=example.proof_example,
                               text=candidate.text + "\n(* Proof example from the Isabelle snapshot. *)\n"
                               + example.proof_example.body)
-        if source_name:
-            label = f"(* HOL Light: {source_name} *)\n"
-            candidate = replace(candidate, text=label + candidate.text)
-            if example.proof_example is not None:
-                example = replace(example, text=label + example.text)
         visible.append(candidate)
         with_proof = example.proof_example is not None and (
             selection.add([*required, example]) or selection.add([example]))
@@ -174,7 +186,10 @@ def select_target(target, *, budget, inspection=None):
             detail["selection"] = "selected"
         else:
             detail["selection"] = "over_budget"
+    names = [entry["requested"].rsplit(".", 1)[-1] for entry in evidence if entry["selection"] == "over_budget"]
+    names = selection.add_names(FURTHER_FACTS, list(dict.fromkeys([*names, *target.further_names])))
     context, info = selection.finish([*target.definitions, *visible])
+    info["further_fact_names"] = names
     info["imported_context"] = target.imports
     info["unshortlisted_facts"] = target.fact_count - len(target.facts)
     info["fact_availability"] = "native_before_oracle" if inspection is not None else "snapshot_only"

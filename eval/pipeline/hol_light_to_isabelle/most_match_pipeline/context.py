@@ -21,6 +21,7 @@ SOURCE_CONTEXT_CHARS = 16000
 ISABELLE_CONTEXT_CHARS = 8000
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9']*")
 STOP = set("let in and or if then else lambda forall exists lemma theorem assumes shows fixes for where sorry by proof qed real nat bool set True False".split())
+CONTEXT_ELEMENTS = {"fixes", "constrains", "assumes", "defines", "notes", "includes", "opening"}
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class Snippet:
     text: str
     origin: str = ""
     proof_example: ProofExample | None = None
+    block: str = ""  # The header of the closed block around a declaration, if it matters for its reading.
 
 
 @lru_cache(maxsize=32768)
@@ -59,11 +61,29 @@ def source_snippets(text):
     return tuple(result)
 
 
-@lru_cache(maxsize=32)
+def closed_header(block, classes):
+    """The header of a closed block whose declarations stay usable under their short names, or None.
+
+    A locale gives its facts a longer name and one more premise.
+    """
+    words = [word.text for word in isa_tokens(block.text)[1:]]
+    if block.kind == "instantiation" or (block.kind == "context" and words and words[0] in CONTEXT_ELEMENTS):
+        return " ".join(block.text.split())
+    if block.kind == "overloading" or (block.kind == "context" and not words):
+        return ""
+    return "context " + words[0] if block.kind in {"class", "context"} and words[0] in classes else None
+
+
+@lru_cache(maxsize=64)
 def isabelle_snippets(prefix, *, top_level_only=False, active_only=False):
+    """Return the declarations of a theory text and the blocks that are still open at its end.
+
+    With active_only these are the declarations that are usable at the end under their short names.
+    """
     items = isa_tokens(prefix)
     starts = [t for t in items if t.kind == "word" and t.text in OUTER_COMMANDS | {"open_bundle"}]
     chunks, explicit_in = [], set()
+    private = {later.start for token, later in zip(starts, starts[1:]) if token.text in {"private", "qualified"}}
     for index, token in enumerate(starts):
         end = starts[index + 1].start if index + 1 < len(starts) else len(prefix)
         text = prefix[token.start:end].strip()
@@ -107,9 +127,18 @@ def isabelle_snippets(prefix, *, top_level_only=False, active_only=False):
     if top_level_only:
         chunks = top_level
     elif active_only:
-        chunks = [chunk for chunk, scope in scoped
-                  if tuple(stack[:len(scope)]) == scope and chunk.start not in explicit_in]
-        allowed |= {"inductive", "inductive_set", "function", "record"}
+        classes = {chunk.name for chunk in chunks if chunk.kind == "class"}
+        chunks = []
+        for chunk, scope in scoped:
+            still_open = 1  # the theory itself
+            while scope[still_open:still_open + 1] and scope[:still_open + 1] == tuple(stack[:still_open + 1]):
+                still_open += 1
+            closed = [closed_header(block, classes) for block in scope[still_open:]]
+            if chunk.start in explicit_in or None in closed or (closed and chunk.start in private):
+                continue
+            chunks.append(replace(chunk, block="; ".join(filter(None, closed))) if any(closed) else chunk)
+        allowed |= {"inductive", "inductive_set", "coinductive", "coinductive_set", "function", "partial_function",
+                    "record", "codatatype", "lift_definition", "typedef", "quotient_type"}
     return [chunk for chunk in chunks if chunk.kind in allowed], mandatory
 
 

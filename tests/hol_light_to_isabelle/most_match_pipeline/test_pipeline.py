@@ -87,6 +87,33 @@ class RetrievalTests(unittest.TestCase):
         _, closed = context.isabelle_snippets(prefix + '\nend\n')
         self.assertEqual(['T'], [s.name for s in closed])
 
+    def test_closed_blocks_keep_what_stays_usable_under_its_short_name(self):
+        text = r'''theory T imports Main begin
+context begin
+private lemma hidden: "True" sorry
+lemma plain: "True" sorry
+end
+context fixes x :: nat assumes "x > 0" begin
+lemma with_premise: "x \<noteq> 0" sorry
+end
+instantiation point :: zero begin
+definition point_zero_def: "0 = Point 0 0"
+end
+class pointed = fixes base :: 'a begin
+lemma in_class: "base = base" sorry
+end
+locale region = fixes R :: "nat set" begin
+lemma in_locale: "R = R" sorry
+end
+context region begin
+lemma still_open: "R = R" sorry
+'''
+        chunks, _ = context.isabelle_snippets(text, active_only=True)
+        blocks = {chunk.name: chunk.block for chunk in chunks if chunk.kind in {'lemma', 'definition'}}
+        self.assertEqual({'plain': '', 'with_premise': 'context fixes x :: nat assumes "x > 0"',
+                          'point_zero_def': 'instantiation point :: zero', 'in_class': 'context pointed',
+                          'still_open': ''}, blocks)
+
 
 @unittest.skipUnless(repo_path(DATASET_ROOT).is_dir(), 'most-match dataset not installed')
 class DatasetTests(unittest.TestCase):

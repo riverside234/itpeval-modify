@@ -179,7 +179,7 @@ class DataTests(unittest.TestCase):
         direct = direct_sketch_prompt.SYSTEM_PROMPT + EXPANSION_RULES
         words = set(re.findall(r"[\w']+", direct + sketch_prompt.SYSTEM_PROMPT)) - {"order"}  # Also plain English.
         self.assertEqual(set(), words & {row["isabelle_target_name"] for row in self.records})
-        self.assertLess(len(direct), 9000)
+        self.assertLess(len(direct), 9600)
 
     def test_draft_prompt_uses_dataset_label_and_same_translation_contract(self):
         prompt = build_draft_prompt(self.records[0])

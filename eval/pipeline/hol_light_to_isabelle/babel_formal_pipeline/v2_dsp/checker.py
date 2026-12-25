@@ -19,10 +19,14 @@ from .runtime import DspConfig
 
 ProofFailure = NativeFailure  # Preserve the old exception import for callers.
 
-CHECKER_VERSION = "dsp_isabelle2026_native_p17"
+CHECKER_VERSION = "dsp_isabelle2026_native_p18"
 HEURISTICS = (
     "by auto", "by simp", "by blast", "by fastforce", "by force", "by eval",
     "by presburger", "by sos", "by arith", "by linarith", "by (auto simp: field_simps)",
+    # Each of these closes gaps of the saved Sketches that no other method here closes.
+    "by algebra", "by (auto simp: algebra_simps)", "by (auto simp: abs_if split: if_splits)",
+    "by (simp add: add_divide_distrib diff_divide_distrib sum_divide_distrib)",
+    "by (auto simp: algebra_simps sum.distrib sum_subtractf sum_distrib_left sum_distrib_right)",
     # Direct library rules precede expensive general search. Expand pair binders
     # without simplifying norm(scaleR ...) before matching the triangle rule.
     # simp treats norm_sum as a proposition; it does not resolve unrelated
@@ -35,6 +39,8 @@ HEURISTICS = (
     # No selected-target fact or completed Isabelle proof is supplied here.
     "by (auto simp: mult.commute intro: mult_left_mono mult_right_mono)",
     "by (simp only: norm_scaleR; metis abs_of_nonneg mult_right_mono mult.commute)",
+    # Limits and asymptotic comparisons. Only where the imports have this method.
+    "by real_asymp",
     # Not a command: the worker looks for facts that fit the goal (dsp_rules.ML).
     "fitting facts",
 )
@@ -75,7 +81,7 @@ def failure_obligation(steps: list[dict]) -> dict:
     for field, size in (("command", 2000), ("error", 4000)):
         if field in result:
             result[field] = result[field][:size]
-    if last.get("mode") not in {"heuristic", "normalization", "facts", "hammer", "reconstruction"}:
+    if last.get("mode") not in {"heuristic", "normalization", "facts", "hammer", "reconstruction", "simplification"}:
         return result
     state = last.get("source_state")
     if state is None:
@@ -103,16 +109,27 @@ def failure_obligation(steps: list[dict]) -> dict:
 
 
 def search_summary(steps: list[dict]) -> dict:
-    """Keep search coverage visible even when compact reports truncate attempts."""
+    """Keep search coverage visible even when compact reports truncate attempts.
+
+    The seconds show what the time went into, and how long a successful Sledgehammer call needs.
+    """
+    def seconds(step):
+        return float(step.get("duration_seconds") or 0)
+
     result = {
         "candidate_timeouts": sum(s.get("timeout_scope") == "candidate" for s in steps),
         "terminal_method_timeouts": sum(s.get("timeout_scope") == "terminal_method" for s in steps),
     }
     for mode in ("heuristic", "normalization", "facts", "hammer", "reconstruction", "remaining_goals",
-                 "terminal_repair"):
+                 "simplification", "terminal_repair"):
         selected = [s for s in steps if s.get("mode") == mode]
         result[mode + "_attempts"] = len(selected)
         result[mode + "_successes"] = sum(bool(s.get("success")) for s in selected)
+        if selected:
+            result[mode + "_seconds"] = round(sum(map(seconds, selected)), 1)
+    found = [round(seconds(s), 1) for s in steps if s.get("mode") == "hammer" and s.get("success")]
+    if found:
+        result["hammer_success_seconds"] = found
     return result
 
 

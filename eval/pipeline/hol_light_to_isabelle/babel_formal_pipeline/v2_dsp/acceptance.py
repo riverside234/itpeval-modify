@@ -1,18 +1,17 @@
 """Shared, deterministic native acceptance cases. No model-generated proofs or API calls."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 import shutil
 import time
 import uuid
 
-from ..common import fingerprint
 from ..sanitize_isabelle import sanitize_target
 from .checker import Checker
 from .export_dsp import export_record
 from .native_search import NativeFailure, NativeSearch, build_diagnostics, build_error, copy_worker
-from .preflight import control_record
+from .preflight import control_record, with_provers
 from .runtime import DspConfig, NATIVE_DIR
 
 FIXTURE = NATIVE_DIR / "checks" / "DSP_Reconstruction_Test.thy"
@@ -103,15 +102,16 @@ qed''', provers=("simp",), force_hammer=True, expected_failure="missing_reconstr
     add("local_definitions", 'proof -\n define t where "t = True"\n'
         ' have ht: t unfolding t_def by simp\n consider t using ht by blast\n then show True by cases simp\nqed')
     add("subgoal_block", 'proof -\n show "True"\n subgoal by simp\n done\nqed')
-    add("invalid_method", "by (v2_missing_negative_control_method)", expected_failure="sketch_step_failure")
+    # A by that names an unknown method or fact leaves a gap. The search must not close a false one.
+    unproved = {"conclusion": "False", "provers": ("simp",), "expected_failure": "missing_reconstruction"}
+    add("invalid_method", "by (v2_missing_negative_control_method)", **unproved)
     add("admission_rejected", "proof -\n sorry\nqed", expected_failure="rejected_proof")
     add("quoted_ml_rejected", r'by ("tactic" \<open>all_tac\<close>)', expected_failure="rejected_proof")
     for name in ("quick_and_dirty", "smt_oracle"):
         add(name + "_override_rejected", 'proof -\n supply [[' + name + ' = true]]\n show True by simp\nqed',
             expected_failure="rejected_proof")
-    add("self_reference_rejected", "by (rule v2_control)", expected_failure="sketch_step_failure")
-    later = add("later_fact_rejected", "by (rule v2_later_secret)", conclusion="False",
-                expected_failure="sketch_step_failure")
+    add("self_reference_rejected", "by (rule v2_control)", **unproved)
+    later = add("later_fact_rejected", "by (rule v2_later_secret)", **unproved)
     later["isabelle_theory_template"] = later["isabelle_theory_template"].rsplit("end", 1)[0] + 'lemma v2_later_secret: "False" sorry\nend\n'
     add("unavailable_prover_rejected", hammer, provers=("dsp_nonexistent_prover",), force_hammer=True,
         expected_failure="hammer_failure")
@@ -218,12 +218,7 @@ def case_problems(case: ProofCase, result: dict) -> list[str]:
 
 
 def run_proof_case(case: ProofCase, *, config: DspConfig, backend: dict, parent, directory: Path, import_parents=None) -> dict:
-    actual = replace(config, provers=case.provers) if case.provers is not None else config
-    # The same installed distribution/heap was checked once. Only the prover
-    # selection changes; reflect it in metadata rather than hashing the install again.
-    identity = {k: v for k, v in backend.items() if k != "backend_fingerprint"}
-    identity["config"] = asdict(actual)
-    identity["backend_fingerprint"] = fingerprint(identity)
+    actual, identity = with_provers(config, backend, config.provers if case.provers is None else case.provers)
     checker = Checker(actual, results_dir=str(directory), native_factory=lambda cfg:
         PreparedNative(cfg, parent, candidate=case.candidate, import_parents=import_parents))
     result = checker.check(case.record, force_hammer=case.force_hammer,

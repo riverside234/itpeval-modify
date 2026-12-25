@@ -5,42 +5,73 @@
 At each `sledgehammer`, and at each `by` that does not close its goal, the worker
 tries these steps in order. The first one that works ends the search.
 
-1. **Fixed proof methods** such as `auto` and `linarith`, 5 seconds each and 40
-   seconds together.
+1. **Fixed proof methods** such as `auto` and `linarith`. They run at the same time on
+   the threads of the job, 1 second each.
 2. **Facts that fit the goal** ([dsp_rules.ML](native/dsp_rules.ML)). Sledgehammer
    picks facts by the constants that they share with the goal, and often misses the
-   one that applies. The worker looks at the form of the goal instead, in three
-   searches:
-   - *A chain of rules*, 8 seconds. It takes the rules whose conclusion fits the
+   one that applies. The worker looks at the form of the goal instead:
+   - *A chain of rules*, 4 seconds. It takes the rules whose conclusion fits the
      goal, proves their premises with simple methods, and goes on with the premises
-     that stay open, up to three rules deep. Rules that only take an expression
+     that stay open, up to three rules deep. It always continues where the rule is
+     closest and the open premises are smallest. Rules that only take an expression
      apart do not count, so one chain can prove that a long expression is
-     continuous. For derivatives and limits, `auto` gets all rules of
-     `derivative_eq_intros` or `tendsto_eq_intros` at once.
-   - *One equation*, 8 seconds. It must fit a part of the goal, and `auto` gets it as
-     an extra rewrite rule. An example is `card_image`.
-   - *The proof's own claims*, 10 seconds. `auto` gets every claim that the proof has
-     established so far, and the definitions that connect the goal to them. These
-     belong to constants that few library facts mention. `fastforce` then tries the
-     chained facts alone.
-3. **Sledgehammer**, 120 seconds. With two or more threads it stops at the first
-   proof that Isabelle has replayed.
+     continuous. An equivalence is a rule in both directions.
+   - *`auto` and `fastforce` on other forms of the goal*, 3 seconds. One form has all
+     that the proof has established so far, because a Sketch often forgets to pass one
+     of its own claims.
+   - *One equation*, 7 seconds. It must fit a part of the goal, and `auto` gets it as
+     an extra rewrite rule. An example is `card_image`. Definitions come first, then
+     the equations about rare constants.
+3. **The slow fixed methods**: those that ran out of time in step 1 get 4 seconds.
+4. **Sledgehammer**, 120 seconds. It also gets the rules that fit the goal. With two or
+   more threads it stops at the first proof that Isabelle has replayed. The option
+   `minimize` is off, because it runs the provers and the replay again for each fact of a
+   proof. It is on only in a second call, for proofs that Isabelle could not replay.
+5. **Step 2 again**, if Sledgehammer finds nothing. The chain goes on for 12 seconds
+   from where it stopped, and the equations go on for 6 seconds.
+6. **A second round.** `auto` simplifies the goal with the definitions of its
+   constants, and steps 1 to 5 run on the goals that are left.
 
-In 16 saved Sketches that had failed on the lab, step 2 closed 50 of the 70 gaps that
-step 1 had left open, in under 3 seconds on average.
+Steps 2 and 5 look at several forms of the goal: as it is, with all assumptions of the
+enclosing blocks, with the definitions unfolded, also those inside other definitions,
+and as `simp` leaves it. A Sketch often forgets to pass an assumption or to unfold a
+constant. A rule also fits when one value differs, such as the value of an integral.
+The equation of the two values then becomes a premise of its own.
+
+Measured on 88 gaps of the n180 run that no fixed method closes, with four threads:
+step 2 proves 62 of them, half of these within 0.4 seconds, and step 5 proves 5 more.
+On 159 other gaps, which were not used for tuning, the chain alone proves 97.
+On 19 gaps that need Sledgehammer, it found the same 17 proofs without `minimize`, in
+271 seconds instead of 400.
 
 The exported diagnostics contain the goal of a failed gap. A line
 `open type: 'a` below it means that the claim left its type open, so it says more
-than intended and often has no proof.
+than intended and often has no proof. `search_summary` contains the seconds of each
+step, and `hammer_success_seconds` how long each successful Sledgehammer call took.
+
+### Repairs
 
 A `by` that leaves goals is not wasted. Its methods run again as `apply`
-commands, and the steps above continue from the goals that they left. If that
-fails, the search starts again from the original goal. After a `by` that runs out
-of time, the search starts from the original goal with step 2.
+commands, and steps 1 to 5 continue from the goals that they left. If that
+fails, all steps start again from the original goal. A `by` that runs out of
+time, or that names an unknown fact, counts as a gap as well. The facts that it names
+become premises for the search.
+
+Four other mistakes of a Sketch do not end the proof. Isabelle checks the changed
+command like any other, and the completed proof contains it:
+
+| Mistake | Repair |
+|---|---|
+| `using`, `from`, `with` or `unfolding` names a fact that does not exist, or its `OF` does not fit | Drop the fact, or use the facts that it names without the attribute |
+| Inside an `obtain`, `that` is the rule of the `obtain`, but the Sketch means the assumption of the `if` around it | Add this assumption as a literal fact |
+| `define g where "g x = ..."` without `for x` holds for one `x` only | Add `for x` |
+| A `have`, `show` or `obtain` leaves a type of numbers open, as in `0 \<le> mangoldt d`, and has no general proof. Sledgehammer gets a quarter of its time to look for one | Start again from the claim with a number type of the target, as in `(0 :: real) \<le> mangoldt d` |
+
+### Time limits
 
 | Setting | Default | Limits |
 |---|---:|---|
-| `step_timeout_s` | 20 | one command of the Sketch. The limits of steps 1 and 2 follow from it. |
+| `step_timeout_s` | 20 | one command of the Sketch. The limits of the fixed methods follow from it. |
 | `hammer_timeout_s` | 120 | the search of the external provers |
 | `preplay_timeout_s` | 10 | each method that replays a found proof |
 | `reconstruction_timeout_s` | 60 | the final run of the proof that was found |
@@ -50,11 +81,14 @@ Sledgehammer divides its time into slices, one prover setting per slice. Isabell
 fixes their number for the threads of the computer that compiled HOL, which gave
 each prover 0.3 seconds in a job with one thread. The worker sets the number itself,
 so that a slice lasts 2.5 seconds. Each thread runs its own slices, so four threads
-try four times as many prover settings as one.
+try four times as many prover settings as one. In 120 seconds they try nearly all that
+Isabelle has, so a longer `hammer_timeout_s` would add little. In replays of 60 Sketches
+of the n180 run, 33 of the 34 calls that found a proof ended within 63 seconds, and the
+longest took 107.
 
 Replays can continue after the search time. A call is stopped after
-`hammer_timeout_s + 12 * preplay_timeout_s`, and the earlier steps leave this much
-time within `target_timeout_s`.
+`hammer_timeout_s + 6 * preplay_timeout_s`. The earlier steps leave Sledgehammer its
+search time and one reconstruction within `target_timeout_s`.
 
 The worker is the ML code in `native/`. Each job loads it itself, so a change to it
 does not rebuild any heap. Only a change to `native/DSP_Native.thy` does.
@@ -90,7 +124,7 @@ API defaults remain compatible with existing callers.
 ## Sketch rules
 
 The Sketch prompt describes kinds of mistakes, not single proofs. Its rules come
-from two Hundred Theorems runs with seed 42. The first, with 60 targets, showed two
+from three Hundred Theorems runs with seed 42. The first, with 60 targets, showed two
 kinds of mistakes that search cannot repair:
 
 - a tactic of another prover, a guessed fact, a malformed local statement, a keyword
@@ -109,11 +143,22 @@ so each of the 39 failures has one cause:
 | The proof stops where search never helps | 4 | Prompt: labels end with a digit, `linarith` takes no facts, and the same name can mean another constant |
 | The claim left its type open, so no known fact fits | 1 | Prompt: give a type to functions with an open result type, too. Diagnostics: name the open type |
 
-One gap in five stayed open, and Sketches with eight or more gaps almost always
-failed (17 of 18). The prompt therefore asks for the shortest sound proof. It
-prefers a likely method over a gap, because search takes over where the method
-stops. Search sees the whole preceding theory, including lemmas that the prompt does
-not show.
+The third, with 180 targets, verified 135. The 45 failures:
+
+| What went wrong | Targets | What changed |
+|---|---:|---|
+| The gap is one to three library facts away | 18 | Search: chains of rules, single equations, other forms of the goal, and a second round |
+| The gap is most of the proof | 7 | Prompt: a gap is one small step from at most three facts |
+| The model gave up, or left the goal itself as the gap | 7 | Prompt: always return a whole proof. [Context](../../context_helpers/README.md): show the definitions and facts that were missing |
+| A fact with an unknown name or a wrong instantiation, or broken syntax | 5 | Search: drop such a fact. Prompt: instantiate by name, and put sums and integrals in parentheses |
+| `that` inside an `obtain` is not the assumption that the Sketch means | 5 | Prompt: label the premises of a local lemma. Worker: add the assumption |
+| The claim left its type open | 3 | Prompt: check the type of every claim before answering. Worker: try a number type of the target |
+
+Few and easy gaps matter most. In this run, 95 of the 103 Sketches with at most one gap
+passed, but only 4 of the 23 with seven or more. The prompt therefore asks for the
+shortest sound proof. It prefers a likely method over a gap, because search takes over
+where the method stops. Search sees the whole preceding theory, including lemmas that
+the prompt does not show.
 
 When you add a rule, name the kind of mistake and not the theorem. A unit test
 checks that no rule names a target and that the rules stay short.
@@ -132,12 +177,12 @@ complete target closure, an admissible completed proof, the matching request
 identity, and a successful native process exit. Sledgehammer's internal preplay
 is still part of proof search; it is not a second whole-proof verification stage.
 
-Since p13, the checker also tries bounded local search when a terminal `by` command fails
-with an ordinary method-application or incomplete-proof error. Since p17 it starts from
-the goals that the method left, and only then from the unchanged saved state. It must
-close that local obligation before continuing.
-Syntax/type/name errors, structural failures, rejected methods, nonterminal
-source-command timeouts, whole-target deadlines and interrupts are not repaired.
+Since p13, the checker also tries bounded local search when a terminal `by` command fails.
+Since p17 it starts from the goals that the method left, and only then from the unchanged
+saved state. Since p18 a wrong name in the method counts as a gap, too, and the
+[repairs above](#repairs) cover wrong facts. The search must close the local obligation
+before continuing. Wrong statements and types, structural failures, rejected methods,
+nonterminal source-command timeouts, whole-target deadlines and interrupts are not repaired.
 Local terminal-method timeouts use the p14 recovery policy above. Original commands and checked replacements remain
 traceable; `terminal_repair_attempts` / `terminal_repair_successes` distinguish
 this path from explicit `sledgehammer` gaps. The completed proof contains only

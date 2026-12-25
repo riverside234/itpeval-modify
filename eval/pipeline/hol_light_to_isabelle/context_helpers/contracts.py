@@ -40,6 +40,7 @@ class ContextConfig:
     max_import_files: int = 16
     max_import_chars: int = 256_000
     max_fact_candidates: int = 16
+    max_fact_names: int = 80
     max_prompt_chars: int = 100_000
     max_helper_proof_chars: int = 12_000
     max_total_helper_proof_chars: int = 32_000
@@ -66,6 +67,7 @@ class ContextConfig:
             "max_import_files": (0, 64),
             "max_import_chars": (256, 1_000_000),
             "max_fact_candidates": (1, MAX_INSPECT_FACTS),
+            "max_fact_names": (0, 1000),
             "max_prompt_chars": (256, 1_000_000),
             "max_helper_proof_chars": (0, 1_000_000),
             "max_total_helper_proof_chars": (0, 1_000_000),

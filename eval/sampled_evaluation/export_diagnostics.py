@@ -67,7 +67,8 @@ def _failed_steps(record):
             continue
         row = {name: step[name] for name in STEP_FIELDS if step.get(name) not in (None, "")}
         row["command"] = _clip(row.get("command", ""), COMMAND_CHARS)
-        limit = (CANDIDATE_CHARS if step.get("mode") in {"heuristic", "normalization", "facts", "remaining_goals"}
+        limit = (CANDIDATE_CHARS if step.get("mode") in {"heuristic", "normalization", "facts", "remaining_goals",
+                                                         "simplification"}
                  else ERROR_CHARS)
         row["error"] = _clip(step.get("error") or "", limit)
         steps.append(row)

@@ -71,6 +71,7 @@ fun heuristic_available state command =
     val (methods, facts) =
       (case command of
         "by sos" => (["sos"], [])
+      | "by real_asymp" => (["real_asymp"], [])
       | "by (simp only: case_prod_beta' norm_sum)" => ([], ["case_prod_beta'", "norm_sum"])
       | "by (simp only: norm_scaleR; metis abs_of_nonneg mult_right_mono mult.commute)" =>
           ([], ["norm_scaleR", "abs_of_nonneg", "mult_right_mono", "mult.commute"])
@@ -251,21 +252,21 @@ fun run driver_theory request_file result_file =
         NONE => SOME step_budget
       | SOME [] => NONE
       | SOME _ => SOME (number nodes "reconstruction_timeout_s"));
-    (* After its own timeout Sledgehammer starts no prover, but it can still be replaying a
-       proof. It tries over twenty methods, as many at once as there are threads. *)
-    val hammer_limit = number nodes "hammer_timeout_s" + 12.0 * number nodes "preplay_timeout_s";
-    (* Leave room for normalization, search, preplay and a reconstruction. *)
-    val hammer_reserve = hammer_limit + step_budget + the_default step_budget reconstruction_limit;
+    val hammer_timeout = number nodes "hammer_timeout_s";
+    (* The optional steps before Sledgehammer leave it this much time, with a reconstruction. *)
+    val hammer_reserve = hammer_timeout + step_budget + the_default step_budget reconstruction_limit;
     val last_error = Unsynchronized.ref "";
-    val heuristic_spent = Unsynchronized.ref 0.0;
-    (* A method that helps at all usually does so at once. With a longer limit two that
-       loop would use up the allowance of a gap, and the later ones would never run. *)
-    val heuristic_limit = step_budget / 4.0;
-    fun heuristic_remaining () = Real.max (0.0, 2.0 * step_budget - !heuristic_spent);
-    (* Each of the two searches for fitting facts. They mostly find their proof within two seconds. *)
-    val facts_limit = 0.4 * step_budget;
+    (* A method that helps at all usually does so at once. Only those that need longer get a second try,
+       after the search for fitting facts. *)
+    val quick_limit = 0.05 * step_budget;
+    val slow_limit = 0.2 * step_budget;
     (* The facts that were there before the proof began. *)
     val outer_facts = Unsynchronized.ref ([]: Facts.T list);
+    (* The same facts, prepared for the search. This takes about a second, so do it once for a proof. *)
+    val outer_library = Unsynchronized.ref (Lazy.value DSP_Rules.empty_library);
+    fun library_of ctxt = DSP_Rules.extend ctxt (!outer_facts) (Lazy.force (!outer_library));
+    (* The assumptions named "that" which an obtain hides, with the proof level of the obtain. *)
+    val hidden_that = Unsynchronized.ref ([]: (int * thm list) list);
     (* A claim can leave its type open. It then says more than intended and often has no proof, but
        the printed goal does not show it. Name the type variables that the target does not have. *)
     val target_context = Unsynchronized.ref (NONE: Proof.context option);
@@ -274,6 +275,10 @@ fun run driver_theory request_file result_file =
         SOME ctxt => Term.add_tfree_names (Thm.prop_of (goal_of state)) []
           |> filter (fn a => is_none (Variable.def_sort ctxt (a, ~1)))
       | NONE => []);
+    (* The number types that the target speaks about, and the open types of the claims around a gap for
+       which there is a version with one of these number types, each with the proof level of the claim. *)
+    val target_numbers = Unsynchronized.ref ([]: string list);
+    val typed_later = Unsynchronized.ref ([]: (int * string) list);
     fun note_open_types state =
       (case open_types state of
         [] => I
@@ -290,23 +295,24 @@ fun run driver_theory request_file result_file =
     fun init () =
       {skip_theory = false,
        theory = begin_context_theory driver_theory (value nodes "prefix")};
-    fun spans state source =
+    fun spans_at pos state source =
       let
         val thy = if Toplevel.is_toplevel state then driver_theory else Toplevel.theory_of state;
         val keywords = Thy_Header.get_keywords thy;
-      in Token.explode keywords Position.start source
+      in Token.explode keywords pos source
          |> Outer_Syntax.parse_spans (Keyword.command_kind keywords)
          |> map Command_Span.content end;
+    val spans = spans_at Position.start;
     fun transition state span =
       let val thy = if Toplevel.is_toplevel state then driver_theory else Toplevel.theory_of state
       in Outer_Syntax.parse_span thy init span end;
-    fun record_attempt mode command line source_state started success error_message extra_attrs =
+    fun record_attempt mode command line source_state duration success error_message extra_attrs =
       let
         val _ = serial := !serial + 1;
         val row = elem "attempt"
           ([("mode", mode), ("success", Bool.toString success), ("index", string_of_int (!serial)),
             ("line", string_of_int line), ("source_state", string_of_int source_state),
-            ("duration_seconds", Time.toString (Timer.checkRealTimer started))] @ extra_attrs)
+            ("duration_seconds", Time.toString duration)] @ extra_attrs)
           [text "command" command, text "error" error_message];
       in attempts := row :: !attempts end;
     fun attempt mode command line execute =
@@ -327,7 +333,8 @@ fun run driver_theory request_file result_file =
           | Exn.Exn (Failure ("timeout", _)) => [("timeout_scope", "target")]
           | _ => []);
         val _ = last_error := error_message;
-        val _ = record_attempt mode command line source_state started success error_message timeout_attrs;
+        val _ = record_attempt mode command line source_state (Timer.checkRealTimer started)
+          success error_message timeout_attrs;
       in
         (case result of
           Exn.Res state => SOME state
@@ -361,7 +368,7 @@ fun run driver_theory request_file result_file =
     fun ensure_real state =
       if Toplevel.is_skipped state orelse Toplevel.is_skipped_proof state
       then fail "rejected_proof" "skipped target/intermediate proof" else state;
-    fun apply_candidate mode allow_partial saved proof =
+    fun apply_candidate mode seconds allow_partial saved proof =
       let
         val level = Toplevel.proof_level saved;
         fun step span st =
@@ -370,11 +377,7 @@ fun run driver_theory request_file result_file =
             val tr = transition st span;
             val _ = check_reconstruction_transition tr;
           in ensure_real (Toplevel.command_exception tr st) end;
-        val budget =
-          if mode = "heuristic" then Real.min (heuristic_limit, heuristic_remaining ())
-          else if mode = "facts" then heuristic_limit
-          else if mode = "reconstruction" then reconstruction_budget () else step_budget;
-        val next = candidate_timeout remaining budget
+        val next = candidate_timeout remaining seconds
           (fn () => fold step (spans saved proof) saved) ();
         (* Only the fixed normalization below may retain a changed goal with
            the same subgoal count. Heuristics must still close it; ordinary
@@ -383,8 +386,8 @@ fun run driver_theory request_file result_file =
           Toplevel.proof_level next = level andalso subgoal_count next <= limit andalso
           not (Thm.eq_thm_prop (goal_of saved, goal_of next));
         val normalized = mode = "normalization" andalso changed (subgoal_count saved);
-        (* A source method that split its goal into many has not brought the proof closer. *)
-        val reduced = mode = "remaining_goals" andalso changed 4;
+        (* A method that split its goal into many has not brought the proof closer. *)
+        val reduced = member (op =) ["remaining_goals", "simplification"] mode andalso changed 4;
         val progress = closes_obligation saved next orelse normalized orelse reduced orelse
           (allow_partial andalso Toplevel.is_proof next andalso
            Toplevel.proof_level next = level andalso subgoal_count next < subgoal_count saved);
@@ -392,23 +395,40 @@ fun run driver_theory request_file result_file =
                 else fail "incomplete_obligation" "candidate made no permitted progress on the pending obligation";
       in next end;
     fun candidate mode allow_partial saved proof =
-      attempt mode proof 0 (fn () => apply_candidate mode allow_partial saved proof);
-    fun choose _ _ _ [] = NONE
-      | choose mode allow_partial state (proof :: rest) =
-          if mode = "heuristic" andalso
-             (remaining () <= hammer_reserve + step_budget orelse heuristic_remaining () < 0.001)
-          then NONE
-          else if mode = "heuristic" andalso not (heuristic_available state proof)
-          then choose mode allow_partial state rest
-          else
-            let
-              val started = Timer.startRealTimer ();
-              val selected = candidate mode allow_partial state proof;
-              val _ = if mode = "heuristic" then
-                heuristic_spent := !heuristic_spent + Time.toReal (Timer.checkRealTimer started)
-                else ();
-            in case selected of SOME next => SOME (proof, next)
-             | NONE => choose mode allow_partial state rest end;
+      let val seconds = if mode = "reconstruction" then reconstruction_budget () else step_budget
+      in attempt mode proof 0 (fn () => apply_candidate mode seconds allow_partial saved proof) end;
+    fun choose mode allow_partial state =
+      get_first (fn proof => Option.map (pair proof) (candidate mode allow_partial state proof));
+    (* The fixed methods, on all threads at the same time: the first that closes the obligation, and
+       those that needed more time. *)
+    fun fixed_methods seconds state commands =
+      let
+        val source_state = !state_serial;
+        val finished = Synchronized.var "DSP_Native.finished" ([]: (string * Time.time * exn option) list);
+        fun run command =
+          let
+            val timer = Timer.startRealTimer ();
+            val result = Exn.capture (apply_candidate "heuristic" seconds false state) command;
+            fun finish problem =
+              Synchronized.change finished (cons (command, Timer.checkRealTimer timer, problem));
+          in
+            (case result of
+              Exn.Res next => (finish NONE; SOME (command, next))
+            | Exn.Exn (exn as Failure ("timeout", _)) => Exn.reraise exn
+            | Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else (finish (SOME exn); NONE))
+          end;
+        val selected = Par_List.get_some run commands;
+        val results = rev (Synchronized.value finished);
+        val _ = results |> List.app (fn (command, duration, problem) =>
+          (case problem of
+            NONE => record_attempt "heuristic" command 0 source_state duration true "" []
+          | SOME (Candidate_Timeout elapsed) =>
+              record_attempt "heuristic" command 0 source_state duration false (Timeout.message elapsed)
+                [("timeout_scope", "candidate")]
+          | SOME exn =>
+              record_attempt "heuristic" command 0 source_state duration false (Runtime.exn_message exn) []));
+        val late = map_filter (fn (command, _, SOME (Candidate_Timeout _)) => SOME command | _ => NONE) results;
+      in (selected, late) end;
     fun normalize_for_hammer state =
       if has_pair_binder state then
         (* Use the kernel-checked apply command, and retain it in the final proof.
@@ -416,112 +436,148 @@ fun run driver_theory request_file result_file =
            apply also consumes chained facts normally, without losing their premises. *)
         choose "normalization" false state ["apply (simp only: case_prod_beta')"]
       else NONE;
-    (* Proofs from facts that fit the goal (dsp_rules.ML). A search does not change the state. The proof
-       that it finds then runs like one from Sledgehammer. *)
-    fun facts_step state =
+    (* Searches for a proof from facts that fit the goal (dsp_rules.ML). They do not change the state. The
+       proof that one of them finds then runs like one from Sledgehammer. *)
+    fun facts_step state searches =
       let
-        val prepared = Lazy.lazy (fn () =>
-          (DSP_Rules.library (Toplevel.context_of state), DSP_Rules.start (Toplevel.proof_of state)));
         (* The searches take the chained facts as premises, and "-" makes them premises. *)
         fun proof methods =
           (if subgoal_count state = 1 then "by - (" else "apply -\napply (") ^ commas methods ^ ")";
-        fun searched description search =
+        fun search (description, find) =
           let
             val found = Unsynchronized.ref (NONE: string option);
-            fun run () =
-              let val (library, (preparation, goal)) = Lazy.force prepared
-              in Option.map (fn methods => proof (preparation @ methods)) (search facts_limit library goal) end;
+            fun run () = Option.map proof (find ());
             val _ = attempt "facts" description 0 (fn () =>
-              (found := candidate_timeout remaining (2.0 * facts_limit) run ();
+              (found := candidate_timeout remaining (2.0 * step_budget) run ();
                if is_some (!found) then state else error "Found no proof"));
           in Option.mapPartial (fn proof => choose "reconstruction" true state [proof]) (!found) end;
-        fun equation seconds library goal =
-          DSP_Rules.equation seconds library goal
-          |> Option.map (fn rules => ["(auto simp: " ^ rules ^ "; fail)[1]"]);
-        fun with_own_facts () =
+      in get_first search searches end;
+    fun hammer_step seconds cited state =
+      let
+        (* After its own timeout Sledgehammer starts no prover, but it can still be replaying a
+           proof. It tries over twenty methods, so this is enough for one proof with four threads. *)
+        val limit = seconds + 6.0 * number nodes "preplay_timeout_s";
+        val proof = Toplevel.proof_of state;
+        val ctxt = Proof.context_of proof;
+        val hints = map (Facts.named o #1) cited @ these (try (DSP_Rules.hints ctxt (library_of ctxt)) proof);
+        fun run minimize stop_at_first =
           let
-            val (library, (_, goal)) = Lazy.force prepared;
-            val {claims, definitions} = DSP_Rules.own_facts (!outer_facts) library (Thm.term_of goal);
-            val using = if null claims then "" else "using " ^ space_implode " " claims ^ " ";
-            val unfolding = if null definitions then "" else " simp: " ^ space_implode " " definitions;
+            val config = {provers = values nodes "provers",
+                          hammer_timeout = seconds,
+                          preplay_timeout = number nodes "preplay_timeout_s",
+                          time_limit = limit, stop_at_first = stop_at_first, minimize = minimize,
+                          hints = hints};
+            val returned = Unsynchronized.ref
+              (NONE: {candidates: string list, settings: (string * string) list} option);
+            fun search () = attempt "hammer" "native Sledgehammer" 0 (fn () =>
+              (returned := SOME (bounded (limit + 10.0)
+                  (DSP_Sledgehammer.search
+                    (fn params => settings := note_open_types state params) config) state); state));
           in
-            [using ^ proof ["(auto" ^ unfolding ^ " intro!: sum.cong; fail)[1]"],
-             (* Stronger but slower, so only with the chained facts. The indices of a sum are often
-                the divisors of a number, and thus not above it. *)
-             proof ["fastforce intro!: sum.cong dest: dvd_imp_le"]]
+            (case (Exn.capture search (), !returned) of
+              (Exn.Res (SOME _), SOME {candidates, settings = found}) =>
+                (settings := note_open_types state found;
+                 (* Isabelle emits apply, not by, when more than one subgoal
+                    remains. Accept only strict progress, then solve the rest;
+                    the placeholder succeeds only when its entire obligation closes. *)
+                 case choose "reconstruction" true state candidates of
+                   SOME selected => selected
+                 | NONE =>
+                     (* The proof that ended the search does not run here: look for all others. *)
+                     if not minimize then run true false
+                     else fail "missing_reconstruction" "all native reconstructions failed to make progress")
+            | (Exn.Exn (exn as Failure ("missing_reconstruction", _)), _) =>
+                (* The provers have found proofs, but with too many facts for a replay. *)
+                if not minimize andalso AList.lookup (op =) (!settings) "native_outcome" = SOME "some"
+                then run true true else Exn.reraise exn
+            | (Exn.Exn exn, _) => Exn.reraise exn
+            | _ => fail "hammer_failure" "native Sledgehammer returned no executable reconstruction")
           end;
+      in run false true end;
+    (* The provers do not split a goal, and they are weak on definitions of functions. What auto leaves
+       can be easier for them. *)
+    fun simplify state =
+      let
+        val ctxt = Toplevel.context_of state;
+        val goal = Logic.get_goal (Thm.prop_of (goal_of state)) 1;
+        val names = map #1 (DSP_Rules.definitions_for ctxt (library_of ctxt) DSP_Rules.Everything goal);
+        val definitions = space_implode " " names;
       in
-        get_first (fn step => step ())
-         [fn () => searched "chain of library rules" DSP_Rules.rule_chain,
-          fn () => searched "library equation" equation,
-          fn () => choose "facts" true state (these (try with_own_facts ()))]
+        choose "simplification" false state
+          (if null names then ["apply auto"]
+           else ["apply (auto simp: " ^ definitions ^ ")", "apply (unfold " ^ definitions ^ ")", "apply auto"])
       end;
-    fun gap try_heuristics initial =
+    (* Close the obligation of a state. The cited facts are those that a failed method names. If nothing
+       works, a second round starts from what auto leaves of the goal. *)
+    fun gap second_round cited initial =
       let
         val _ = Proof.assert_backward (Toplevel.proof_of initial);
-        val (fitting_facts, others) =
+        val (fitting_facts, methods) =
           List.partition (fn name => name = "fitting facts") (values nodes "heuristics");
-        val methods = if try_heuristics then others else [];
-        (* One allowance for the whole gap, including normalization/reconstruction
-           rounds. Optional methods must not repeatedly postpone native Hammer. *)
-        val _ = heuristic_spent := 0.0;
-        fun solve state chunks =
+        fun time_for seconds = remaining () > hammer_reserve + seconds;
+        fun solve simplified state chunks =
           if closes_obligation initial state then (cat_lines (rev chunks), state)
           else
             let
               (* Do not report a previous gap's hammer success for this state. *)
               val _ = settings := [];
-              fun continue (proof, next) =
-                (state_serial := !state_serial + 1; solve next (proof :: chunks));
+              fun continue simplified (proof, next) =
+                (state_serial := !state_serial + 1; solve simplified next (proof :: chunks));
+              val late = Unsynchronized.ref (filter (heuristic_available state) methods);
+              fun fixed seconds () =
+                if null (!late) orelse not (time_for step_budget) then NONE
+                else let val (selected, more) = fixed_methods seconds state (!late) in late := more; selected end;
+              val searches = Lazy.lazy (fn () =>
+                if null fitting_facts then ([], [])
+                else
+                  let val ctxt = Toplevel.context_of state
+                  in the_default ([], []) (try (DSP_Rules.searches ctxt (library_of ctxt) (!outer_facts) cited)
+                    (Toplevel.proof_of state)) end);
+              fun fitting which () =
+                if time_for (2.0 * step_budget) then facts_step state (which (Lazy.force searches)) else NONE;
+              (* A claim that has a version with a number type may still have a general proof. *)
+              val general = inter (op =) (open_types initial) (map #2 (!typed_later));
+              val hammer_seconds = if null general then hammer_timeout else 0.25 * hammer_timeout;
             in
               if subgoal_count state = 0 then
                 (* An apply command may solve every subgoal without ending the proof. *)
                 (case choose "reconstruction" false state ["done"] of
-                  SOME selected => continue selected
+                  SOME selected => continue simplified selected
                 | NONE => fail "incomplete_obligation" "could not finish the solved obligation")
               else
-                (case choose "heuristic" false state methods of
-                  SOME selected => continue selected
+                (case get_first (fn step => step ())
+                    [fixed quick_limit, fn () => normalize_for_hammer state, fitting #1, fixed slow_limit] of
+                  SOME selected => continue simplified selected
                 | NONE =>
-                  (case normalize_for_hammer state of
-                    SOME normalized => continue normalized
-                  | NONE =>
-                  (case (if null fitting_facts orelse remaining () <= hammer_reserve + 4.0 * facts_limit
-                         then NONE else facts_step state) of
-                    SOME selected => continue selected
-                  | NONE =>
-                    let
-                      fun hammer stop_at_first =
+                    (case Exn.capture (hammer_step hammer_seconds cited) state of
+                      Exn.Res selected => continue simplified selected
+                    | Exn.Exn exn =>
                         let
-                          val config = {provers = values nodes "provers",
-                                        hammer_timeout = number nodes "hammer_timeout_s",
-                                        preplay_timeout = number nodes "preplay_timeout_s",
-                                        time_limit = hammer_limit, stop_at_first = stop_at_first};
-                          val returned = Unsynchronized.ref
-                            (NONE: {candidates: string list, settings: (string * string) list, stopped: bool} option);
-                          val found = attempt "hammer" "native Sledgehammer" 0 (fn () =>
-                            (returned := SOME (bounded (hammer_limit + 10.0)
-                                (DSP_Sledgehammer.search
-                                  (fn params => settings := note_open_types state params) config) state); state));
-                          val result =
-                            (case (found, !returned) of
-                              (SOME _, SOME result) => result
-                            | _ => fail "hammer_failure" "native Sledgehammer returned no executable reconstruction");
-                          val _ = settings := note_open_types state (#settings result);
+                          val _ = if null general orelse Exn.is_interrupt exn then ()
+                            else fail "open_type" (space_implode " " general);
+                          val first_settings = !settings;
+                          val again =
+                            (case exn of
+                              Failure (category, _) => member (op =) ["timeout", "missing_reconstruction"] category
+                            | _ => false);
+                          fun start_again () =
+                            (case (if again andalso not simplified andalso time_for step_budget
+                                   then simplify state else NONE) of
+                              NONE => Exn.reraise exn
+                            | SOME selected =>
+                                (case Exn.capture (continue true) selected of
+                                  Exn.Res result => result
+                                | Exn.Exn exn' =>
+                                    (* Report the goal of the Sketch, not the simplified one. *)
+                                    if Exn.is_interrupt exn' then Exn.reraise exn'
+                                    else (settings := first_settings; Exn.reraise exn)));
                         in
-                          (* Isabelle emits apply, not by, when more than one subgoal
-                             remains. Accept only strict progress, then solve the rest;
-                             the placeholder succeeds only when its entire obligation closes. *)
-                          (case choose "reconstruction" true state (#candidates result) of
-                            SOME selected => continue selected
-                          | NONE =>
-                              (* A proof that ended the search does not run here: look for others. *)
-                              if #stopped result then hammer false
-                              else fail "missing_reconstruction" "all native reconstructions failed to make progress")
-                        end;
-                    in hammer true end)))
+                          (case (if again then fitting #2 () else NONE) of
+                            SOME selected => continue simplified selected
+                          | NONE => start_again ())
+                        end))
             end;
-      in solve initial [] end;
+      in solve (not second_round) initial [] end;
     (* A by whose methods succeed and leave goals has done part of the work. Run the same
        methods as apply commands and return the goals they reach, or NONE if the first fails. *)
     fun remaining_goals span state =
@@ -536,40 +592,200 @@ fun run driver_theory request_file result_file =
             step first (state, []) |> Option.map (fn reached =>
               fold (fn command => fn result => the_default result (step command result)) rest reached))
       end;
+    fun command_name span = (case filter Token.is_proper span of [] => "" | tok :: _ => Token.content_of tok);
     fun check_proof_span span =
-      let
-        val _ = check_proof_tokens span;
-        val proper = filter Token.is_proper span;
-        val name = (case proper of [] => "" | t :: _ => Token.content_of t);
-      in
+      let val _ = check_proof_tokens span; val name = command_name span in
         (* The search has its own provers and limits, so ignore any parameters. *)
         if name = "sledgehammer" then true
         else if name = "" orelse member (op =) allowed name then false
         else fail "rejected_proof" ("forbidden proof command: " ^ name)
       end;
+
+    (* Inside the proof of an obtain, "that" is the rule of this obtain. A Sketch often means the
+       assumption of the "if" around it, which has no name there. *)
+    fun meant_by_that state =
+      (case try (Proof_Context.get_thms (Toplevel.context_of state)) "that" of
+        SOME thms =>
+          if exists (DSP_Rules.is_obtain_rule o Thm.prop_of) thms
+          then (case !hidden_that of (_, hidden) :: _ => (hidden, true) | [] => ([], false)) else (thms, false)
+      | NONE => ([], false));
+    fun enter_obtain state next =
+      if Toplevel.is_proof next then
+        hidden_that := (Toplevel.proof_level next, #1 (meant_by_that state)) :: !hidden_that
+      else ();
+    (* Forget what belongs to blocks that are closed now. Another claim can use the same type names. *)
+    fun leave_blocks state =
+      let fun is_open (level, _) = level <= Toplevel.proof_level state in
+        hidden_that := filter is_open (!hidden_that);
+        typed_later := filter is_open (!typed_later)
+      end;
+
+    (* The facts that these tokens name, without selections and attributes. A name at the start of a method
+       or an attribute, or before a colon, belongs to the method: there is also a fact "split". *)
+    fun named_facts state start toks =
+      let
+        val ctxt = Toplevel.context_of state;
+        fun arguments previous (tok :: rest) =
+              let
+                val next = (case rest of tok' :: _ => Token.content_of tok' | [] => "");
+                val skip = member (op =) ["(", "[", ",", ";", "|"] previous orelse member (op =) [":", "!", "?"] next;
+              in (if skip then [] else [tok]) @ arguments (Token.content_of tok) rest end
+          | arguments _ [] = [];
+        fun named tok =
+          if not (member (op =) [Token.Ident, Token.Long_Ident, Token.String] (Token.kind_of tok)) then []
+          else
+            (case (Token.content_of tok, meant_by_that state) of
+              ("that", (hidden, true)) => map (fn thm => (DSP_Rules.literal_fact ctxt thm, [thm])) hidden
+            | (name, _) =>
+                (case try (Proof_Context.get_thms ctxt) name of
+                  SOME (thms as _ :: _) => [(Token.unparse tok, thms)]
+                | _ => []));
+      in distinct (eq_fst (op =)) (maps named (arguments start (filter Token.is_proper toks))) end;
+    (* The facts after a command such as using, as source text. In place of one that Isabelle rejects,
+       for example because of a wrong OF, come the facts that it names. *)
+    fun accepted_facts state span =
+      let
+        val ctxt = Toplevel.context_of state;
+        fun split [] = []
+          | split (toks as tok :: rest) =
+              if Token.content_of tok = "and" then split rest
+              else
+                (case try (Scan.finite Token.stopper Parse.thm) toks of
+                  SOME (fact, more) => (fact, take (length toks - length more) toks) :: split more
+                | NONE => []);
+        fun accepted fact =
+          (case Exn.capture (fn () => Timeout.apply (Time.fromReal 5.0) (Attrib.eval_thms ctxt) [fact]) () of
+            Exn.Res _ => true
+          | Exn.Exn exn => if Exn.is_interrupt_proper exn then Exn.reraise exn else false);
+        fun texts (fact as (reference, attributes), toks) =
+          (case (reference, attributes, meant_by_that state) of
+            (Facts.Named (("that", _), selection), [], (hidden, true)) =>
+              (if is_none selection then ["that"] else []) @
+              map (DSP_Rules.literal_fact ctxt) (the_default hidden (try (Facts.select reference) hidden))
+          | _ =>
+              if accepted fact then [space_implode " " (map Token.unparse toks)]
+              else map #1 (named_facts state "" toks));
+      in maps texts (split (tl (filter Token.is_proper span))) end;
+    (* A claim that leaves its type open, as "0 \<le> mangoldt d" does, speaks about all types of a sort and
+       can be false. The result is the command with a number type for one constant, variable or number of
+       the claim, and the names of the open types. A type without numbers can stay open, because a claim
+       about, say, all finite sets is usually meant like that. *)
+    fun with_number_types span state next =
+      let
+        val ctxt = Toplevel.context_of next;
+        val thy = Proof_Context.theory_of ctxt;
+        fun has_numbers S = exists (fn c => Sign.subsort thy (S, [c]))
+          [\<^class>\<open>zero\<close>, \<^class>\<open>one\<close>, \<^class>\<open>plus\<close>];
+        fun new_types st = Term.add_tfrees (Thm.prop_of (goal_of st)) []
+          |> filter (fn (a, S) =>
+              is_none (Variable.def_sort (Toplevel.context_of state) (a, ~1)) andalso has_numbers S);
+        fun run source =
+          (case Exn.capture (bounded step_budget (fn () =>
+              fold (fn span => fn st =>
+                (check_proof_tokens span; Toplevel.command_exception (transition st span) st)) (spans state source) state)) () of
+            Exn.Res st => SOME st
+          | Exn.Exn exn => if Exn.is_interrupt_proper exn then Exn.reraise exn else NONE);
+        (* The n-th occurrence of a name in the text of a command. *)
+        fun replace n name typed text =
+          let
+            fun go _ [] = NONE
+              | go n symbols =
+                  let
+                    val (other, rest) = chop_prefix (not o Symbol.is_letdig) symbols;
+                    val (word, rest') = chop_prefix Symbol.is_letdig rest;
+                    val same = implode word = name;
+                  in
+                    if null word then NONE
+                    else if same andalso n = 0 then SOME (implode other ^ typed ^ implode rest')
+                    else Option.map (prefix (implode (other @ word))) (go (if same then n - 1 else n) rest')
+                  end;
+          in go n (Symbol.explode text) end;
+        fun parts t =
+          (case try HOLogic.dest_number t of
+            SOME (T, n) => if n < 0 then [] else [(string_of_int n, T)]
+          | NONE =>
+              (case t of
+                t1 $ t2 => parts t1 @ parts t2
+              | Abs (_, _, body) => parts body
+              | Const (c, T) => [(Long_Name.base_name c, T)]
+              | Free (x, T) => [(Variable.revert_fixed ctxt x, T)]
+              | _ => []));
+        fun typed (a, S) st source =
+          let
+            val numbers = distinct (op =) (!target_numbers @ ["Real.real"])
+              |> filter (Sign.declared_tyname thy) |> map (fn c => Type (c, []))
+              |> filter (fn T => Sign.of_sort thy (T, S));
+            val occurrences = parts (Thm.prop_of (goal_of st)) |> distinct (op =)
+              |> filter (Term.exists_subtype (fn TFree (b, _) => a = b | _ => false) o #2);
+            fun version T (name, U) n =
+              let
+                val U' = Term.map_type_tfree (fn (b, S') => if a = b then T else TFree (b, S')) U;
+                val text = Print_Mode.setmp [] (fn () => Syntax.string_of_typ ctxt U') ();
+              in replace n name ("(" ^ name ^ " :: " ^ XML.content_of (YXML.parse_body text) ^ ")") source end;
+          in
+            maps (fn T => maps (fn occurrence => map (version T occurrence) [0, 1, 2]) occurrences) numbers
+            |> map_filter I |> take 20
+            |> get_first (fn source' => run source' |> Option.mapPartial (fn st' =>
+                if length (new_types st') < length (new_types st) then SOME (source', st') else NONE))
+          end;
+        fun all_typed (source, st) =
+          (case new_types st of
+            [] => source
+          | open_type :: _ => (case typed open_type st source of NONE => source | SOME better => all_typed better));
+        val source = source_text span;
+        val result = if null (new_types next) then source else all_typed (source, next);
+      in if result = source then NONE else SOME (map #1 (new_types next), result ^ "\n") end;
+    (* "define f where f x = t" without "for x" gives the equation for one x only. *)
+    fun general_definition span state next =
+      let
+        val ctxt = Toplevel.context_of next;
+        val loose =
+          Facts.dest_static false [Proof_Context.facts_of (Toplevel.context_of state)] (Proof_Context.facts_of ctxt)
+          |> (fn facts => fold (fold (Term.add_free_names o Thm.prop_of) o #2) facts [])
+          |> filter_out (Variable.is_fixed ctxt) |> rev;
+        val has_for = exists (fn tok => Token.is_proper tok andalso Token.content_of tok = "for") span;
+      in
+        if null loose then NONE
+        else SOME (source_text span ^ (if has_for then " " else " for ") ^ space_implode " " loose ^ "\n")
+      end;
+
     fun proof_step span (state, chunks) =
-      if check_proof_span span then
-        let val (proof, next) = gap true state
+      if (leave_blocks state; check_proof_span span) then
+        let val (proof, next) = gap true [] state
         in (ensure_real next, chunks @ [proof ^ "\n"]) end
       else
         let
-          val tr = transition state span;
+          val name = command_name span;
           val command = source_text span;
-          val attempted = Exn.capture (fn () => ensure_real (execute "search" state span)) ();
+          val position = (case span of tok :: _ => Token.pos_of tok | [] => Position.none);
+          val line = the_default 1 (Position.line_of position);
+          val takes_facts = member (op =) ["using", "unfolding", "from", "with"] name;
+          fun run source =
+            fold (fn span => fn st => ensure_real (execute "search" st span)) (spans_at position state source) state;
+          fun run_with_facts () =
+            (case (name, accepted_facts state span) of
+              ("with", []) => (run "then", chunks @ ["then\n"])
+            | (_, []) => (state, chunks)
+            | (_, facts) =>
+                let val source = name ^ " " ^ space_implode " " facts ^ "\n"
+                in (run source, chunks @ [source]) end);
           (* gap must close the exact obligation of the failed by before the next source span. *)
-          fun repair_from start reason try_heuristics saved =
+          fun repair_from start reason cited saved =
             let
               val started = Timer.startRealTimer ();
               val source_state = !state_serial;
-              val outcome = Exn.capture (gap try_heuristics) saved;
+              (* After the goals that the methods left, the original goal is next. *)
+              val outcome = Exn.capture (gap (start = "original_goal") cited) saved;
               val success = (case outcome of Exn.Res _ => true | _ => false);
               val message = (case outcome of Exn.Exn exn => Runtime.exn_message exn | _ => "");
-              val _ = record_attempt "terminal_repair" command
-                (the_default 1 (Position.line_of (Toplevel.pos_of tr)))
-                source_state started success message [("repair_reason", reason), ("repair_from", start)];
+              val _ = record_attempt "terminal_repair" command line source_state
+                (Timer.checkRealTimer started) success message [("repair_reason", reason), ("repair_from", start)];
             in outcome end;
-          fun repair reason try_heuristics =
+          fun repair reason =
             let
+              (* A collection such as algebra_simps is for a method, not a premise. *)
+              val cited = named_facts state "(" (tl (filter Token.is_proper span))
+                |> filter (fn (_, thms) => length thms <= 5);
               (* First the goals that its methods left, then the immutable saved state. *)
               val partial =
                 if reason = "method_failure" andalso remaining () > 2.0 * hammer_reserve
@@ -577,34 +793,69 @@ fun run driver_theory request_file result_file =
               val continued =
                 Option.map (fn (reached, commands) =>
                   (state_serial := !state_serial + 1;
-                   repair_from "remaining_goals" reason try_heuristics reached
+                   repair_from "remaining_goals" reason cited reached
                    |> Exn.map_res (fn (proof, next) => (cat_lines (commands @ [proof]), next)))) partial;
               val outcome =
                 (case continued of
                   SOME (result as Exn.Res _) => result
                 | SOME (result as Exn.Exn exn) =>
-                    if Exn.is_interrupt exn orelse remaining () <= hammer_reserve then result
-                    else (state_serial := !state_serial + 1; repair_from "original_goal" reason try_heuristics state)
-                | NONE => repair_from "original_goal" reason try_heuristics state);
+                    if Exn.is_interrupt exn orelse remaining () <= hammer_reserve orelse
+                      (case exn of Failure ("open_type", _) => true | _ => false)
+                    then result
+                    else (state_serial := !state_serial + 1; repair_from "original_goal" reason cited state)
+                | NONE => repair_from "original_goal" reason cited state);
               val (proof, next) = Exn.release outcome;
             in (ensure_real next, chunks @ [proof ^ "\n"]) end;
+          val is_terminal = name = "by" andalso can (Proof.assert_backward o Toplevel.proof_of) state;
         in
-          (case attempted of
-            Exn.Res next => (next, chunks @ [command])
-          | Exn.Exn (exn as Failure ("sketch_step_failure", _)) =>
-              if Toplevel.name_of tr = "by" andalso Toplevel.is_proof state andalso
-                 recoverable_terminal_error (!last_error)
-              then repair "method_failure" true else Exn.reraise exn
-          | Exn.Exn (Terminal_Timeout _) =>
-              (* Do not retry the expensive source method, and skip the fixed methods: go on
-                 with the facts that fit the goal and with Sledgehammer. *)
-              repair "method_timeout" false
-          | Exn.Exn exn => Exn.reraise exn)
+          if takes_facts andalso #2 (meant_by_that state) andalso
+            exists (fn tok => Token.content_of tok = "that") span
+          then run_with_facts ()
+          else
+            (case Exn.capture (fn () => ensure_real (execute "search" state span)) () of
+              Exn.Res next =>
+                (if member (op =) ["obtain", "consider"] name then enter_obtain state next else ();
+                 case (if name = "define" then general_definition span state next else NONE) of
+                   NONE => (next, chunks @ [command])
+                 | SOME source =>
+                     (case Exn.capture run source of
+                       Exn.Res next' => (next', chunks @ [source])
+                     | Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else (next, chunks @ [command])))
+            | Exn.Exn (exn as Failure ("sketch_step_failure", _)) =>
+                (* A method that fails, or a wrong name in it, leaves a gap. *)
+                if is_terminal then
+                  repair (if recoverable_terminal_error (!last_error) then "method_failure" else "method_error")
+                else if takes_facts then run_with_facts ()
+                else Exn.reraise exn
+            (* Do not retry the expensive source method. *)
+            | Exn.Exn (Terminal_Timeout _) => repair "method_timeout"
+            | Exn.Exn exn => Exn.reraise exn)
         end;
     fun search_steps [] result = result
       | search_steps (span :: rest) (result as (state, chunks)) =
           (case Exn.capture (proof_step span) result of
-            Exn.Res next => search_steps rest next
+            Exn.Res next =>
+              (case (if member (op =) ["have", "hence", "show", "thus", "obtain", "consider"] (command_name span)
+                  andalso not (null (open_types (#1 next)))
+                then with_number_types span state (#1 next) else NONE) of
+                NONE => search_steps rest next
+              | SOME (names, source) =>
+                  (* Only if a gap of this claim stays open, start again from the claim with a number type. *)
+                  let
+                    val (others, hidden) = (!typed_later, !hidden_that);
+                    val _ = typed_later := map (pair (Toplevel.proof_level (#1 next))) names @ others;
+                  in
+                    (case Exn.capture (search_steps rest) next of
+                      Exn.Exn (exn as Failure ("open_type", message)) =>
+                        if null (inter (op =) names (space_explode " " message)) then Exn.reraise exn
+                        else
+                          let
+                            val _ = (typed_later := others; hidden_that := hidden; state_serial := !state_serial + 1);
+                            val state' = fold (fn span => fn st => ensure_real (execute "search" st span))
+                              (spans state source) state;
+                          in search_steps rest (state', chunks @ [source]) end
+                    | outcome => Exn.release outcome)
+                  end)
           | Exn.Exn exn =>
               let
                 val eligible = (case exn of
@@ -695,10 +946,17 @@ fun run driver_theory request_file result_file =
         val clean = execute_text "context" context "declare [[quick_and_dirty = false, smt_oracle = false]]";
         val _ = outer_facts :=
           [Global_Theory.facts_of (Toplevel.theory_of clean), Proof_Context.facts_of (Toplevel.context_of clean)];
+        val _ = outer_library := Lazy.lazy (fn () => DSP_Rules.library (Toplevel.context_of clean));
         val opened = execute_text "target" clean (value nodes "statement" ^ "\n" ^ value nodes "proof_prefix");
         val _ = if Toplevel.is_proof opened andalso not (Toplevel.is_skipped opened) then ()
                 else fail "context_error" "oracle did not open a real target proof";
         val _ = target_context := SOME (Toplevel.context_of opened);
+        val _ = target_numbers :=
+          (let
+            fun type_names (Type (c, Ts)) = c :: maps type_names Ts | type_names _ = [];
+            val props = map Thm.prop_of (goal_of opened :: Assumption.all_prems_of (Toplevel.context_of opened));
+            val used = fold (Term.fold_types (fold (insert (op =)) o type_names)) props [];
+          in filter (member (op =) used) ["Real.real", "Complex.complex", "Int.int", "Nat.nat"] end);
       in
         if action = "context" then ()
         else if action = "inspect_facts" then

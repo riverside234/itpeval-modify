@@ -14,6 +14,8 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker im
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import FACTS_VERSION, NativeSearch
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.preflight import control_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.runtime import DspConfig
+from eval.pipeline.hol_light_to_isabelle.context_helpers import afp_imports
+from eval.pipeline.hol_light_to_isabelle.context_helpers.afp_imports import afp_references
 from eval.pipeline.hol_light_to_isabelle.context_helpers.context import prepare_selection, select_source
 from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import ContextConfig, SelectionFailure
 from eval.pipeline.hol_light_to_isabelle.context_helpers.dependencies import walk
@@ -22,6 +24,7 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.source_index import Sou
 from eval.pipeline.hol_light_to_isabelle.context_helpers.target_facts import FACT_KINDS
 from eval.pipeline.hol_light_to_isabelle.context_helpers.vocabulary import isabelle_introduced, target_vocabulary
 from eval.pipeline.hol_light_to_isabelle.context_helpers.workflow import check_outputs, run_experiment
+from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_light import extract_records as extract_hundred
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.common import DATASET_ROOT
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import Snippet, isabelle_snippets
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records
@@ -116,6 +119,43 @@ let ROOT_FACT = prove (@!t. path E (size_of t) (size_of t)@,
             Selection(256, [huge])
         self.assertEqual(error.exception.category, "mandatory_context_overflow")
 
+    def test_files_and_blocks_are_named_once_and_further_facts_by_name_only(self):
+        block = "instantiation point :: zero"
+        items = [Snippet("origin_def", "definition", 10, 20, 'definition origin_def: "0 = Point 0 0"', block=block),
+                 Snippet("Point_zero", "lemma", 30, 40, 'lemma Point_zero: "Point 0 0 = 0"\n  unfolding origin_def\n  sorry',
+                         block=block),
+                 Snippet("first", "lemma", 0, 9, 'lemma first: "P" sorry', origin="afp/Shape.thy"),
+                 Snippet("second", "lemma", 10, 19, 'lemma second: "Q" sorry', origin="afp/Shape.thy")]
+        selection = Selection(400, items)
+        self.assertEqual(["third", "fourth"], selection.add_names("More", ["third", "fourth", "x" * 200]))
+        context, metadata = selection.finish(items)
+        self.assertEqual('instantiation point :: zero\nbegin\ndefinition origin_def: "0 = Point 0 0"\n\n'
+                         'lemma Point_zero: "Point 0 0 = 0"\nend\n\n(* from Shape.thy *)\nlemma first: "P"\n\n'
+                         'lemma second: "Q"\n\n(* More: third, fourth *)', context)
+        self.assertEqual(len(context), metadata["selected_chars"])
+        self.assertLessEqual(len(context), 400)
+
+
+class ImportedTheoryTests(unittest.TestCase):
+    def test_statements_of_imported_archive_theories_come_without_proofs(self):
+        with tempfile.TemporaryDirectory(dir=repo_path("tests")) as folder:
+            entry = Path(folder) / "Shapes"
+            entry.mkdir()
+            (entry / "Area.thy").write_text(
+                'theory Area imports Base "HOL-Library.Multiset" begin\n'
+                'lemma area_mono: "a \\<le> b" by (rule secret_fact)\nend\n', encoding="utf-8")
+            (entry / "Base.thy").write_text(
+                'theory Base imports Main begin\ndefinition cube where "cube n = n * n * n"\nend\n', encoding="utf-8")
+            (entry / "Other.thy").write_text("DO NOT READ", encoding="utf-8")
+            with (patch.object(afp_imports, "AFP_THEORIES", str(Path(folder).relative_to(repo_path(".")))),
+                  patch.dict(afp_imports.DEFAULT_THEORY_IMPORTS, {"Area": "Shapes.Area"})):
+                found, sources, skipped = afp_references(["Area", "Main", "Missing.Theory"], max_files=4, max_chars=4000)
+                _, small, limited = afp_references(["Shapes.Area"], max_files=1, max_chars=4000)
+        self.assertEqual([("area_mono", "Area"), ("cube", "Base")], [(item.name, Path(item.origin).stem) for item in found])
+        self.assertNotIn("secret_fact", "".join(item.text for item in found))
+        self.assertEqual((["Area", "Base"], {}), ([source["theory"] for source in sources], skipped))
+        self.assertEqual((["Area"], {"Base": "import_file_limit"}), ([source["theory"] for source in small], limited))
+
 
 class VocabularyTests(unittest.TestCase):
     def test_isabelle_definitions_are_found_by_name_constructor_and_notation(self):
@@ -140,6 +180,25 @@ definition double where "double n = 2 * n"
         self.assertEqual({"family"}, needed('lemma fixes f :: "nat family" shows "f = f"'))
         self.assertFalse(needed('lemma "double 1 = 2"', before=text.index("definition double")))
 
+    def test_named_equations_and_instances_belong_to_their_constant_and_type(self):
+        text = r'''theory Points imports Main begin
+datatype point = Point nat nat
+instantiation point :: plus begin
+definition point_add_def: "A + B = move A B"
+end
+definition gap_def [simp]: "gap A B = A + B"
+lift_definition width :: "point \<Rightarrow> nat" is size .
+'''
+        vocabulary = target_vocabulary(isabelle_snippets(text, active_only=True)[0])
+
+        def needed(statement, **options):
+            return [item.name for item in vocabulary.needed(statement, **options)]
+
+        self.assertEqual(["gap_def"], needed('lemma "gap A B = C"'))
+        self.assertEqual(["point", "point_add_def"], needed('lemma fixes A :: point shows "A = A"'))
+        self.assertEqual(["width"], needed('lemma "width x = 0"'))
+        self.assertFalse(needed('lemma "A = B"'))
+
 
 class ContextExperimentTests(unittest.TestCase):
     @classmethod
@@ -156,6 +215,13 @@ class ContextExperimentTests(unittest.TestCase):
         self.assertLessEqual(needed, {item["name"] for item in selected})
         facts = [item for item in selected if item["kind"] in FACT_KINDS]
         self.assertLessEqual(len(facts), config.max_fact_candidates)
+
+    def test_a_later_lemma_does_not_hide_an_earlier_definition_of_the_same_name(self):
+        # The theory proves a lemma count_derangements after the target and the function of this name.
+        raw = extract_hundred(topic="088_derangements_formula", target_key="card_derangements")[0]
+        row, _ = prepare_selection(raw, ContextConfig()).render()
+        self.assertIn("fun count_derangements", row["isabelle_prompt_context"])
+        self.assertNotIn("lemma count_derangements", row["isabelle_prompt_context"])
 
     def test_known_imported_signatures_and_unchanged_verifier_input(self):
         first, report = prepare_selection(self.raw, ContextConfig()).render()

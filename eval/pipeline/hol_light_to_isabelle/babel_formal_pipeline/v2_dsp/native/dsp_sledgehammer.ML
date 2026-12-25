@@ -93,17 +93,20 @@ fun all_reconstructions report proof diagnostics (outcome, message) =
        ", preplays=" ^ string_of_int (length preplayed) ^
        ", played=" ^ string_of_int played_count ^ ", source=" ^ source) else ();
   in
-    {candidates = candidates, settings = settings, stopped = false}
+    {candidates = candidates, settings = settings}
   end;
 
-fun search report {provers, hammer_timeout, preplay_timeout, time_limit, stop_at_first} state =
+(* With "minimize", Isabelle runs a prover and the replay again and again to get a proof with fewer facts.
+   This can take longer than the search itself. *)
+fun search report {provers, hammer_timeout, preplay_timeout, time_limit, stop_at_first, minimize, hints} state =
   let
     val proof = Toplevel.proof_of state;
     (* With one thread Isabelle runs the provers in sequence and cannot stop them. *)
     val stop = stop_at_first andalso Future.relevant [(), ()];
-    val hints = fact_hints proof;
+    val added = map Facts.named (fact_hints proof) @ hints
+      |> filter (can (Proof_Context.get_fact (Proof.context_of proof)));
     val fact_override: Sledgehammer_Fact.fact_override =
-      {add = map (fn name => (Facts.named name, [])) hints, del = [], only = false};
+      {add = map (rpair []) added, del = [], only = false};
     val raw = [("timeout", Real.toString hammer_timeout),
                ("preplay_timeout", Real.toString preplay_timeout),
                (* Isabelle's own number of slices is fixed when HOL is compiled, for the threads of that
@@ -115,6 +118,7 @@ fun search report {provers, hammer_timeout, preplay_timeout, time_limit, stop_at
                ("falsify", "false"), ("abduce", "0"),
                ("try0", "false"), ("learn", "false"), ("fact_filter", "mepo"),
                ("isar_proofs", "false"),
+               ("minimize", Bool.toString minimize),
                (* The count includes proofs that Isabelle cannot replay. *)
                ("max_proofs", if stop then "16" else "4")]
       @ (if null provers then [] else [("provers", space_implode " " provers)]);
@@ -123,8 +127,8 @@ fun search report {provers, hammer_timeout, preplay_timeout, time_limit, stop_at
       |> YXML.parse_body |> XML.content_of;
     val initial =
       [("resolved_provers", space_implode " " (#provers params)),
-       ("added_fact_hints", space_implode " " hints),
-       ("fact_hint_policy", "available_sum_norm_facts_v1"),
+       ("added_fact_hints", space_implode " " (map Facts.string_of_ref added)),
+       ("fact_hint_policy", "available_sum_norm_facts_and_fitting_rules_v2"),
        ("goal_before_search", goal_text),
        ("native_parameters", Sledgehammer_Prover.string_of_params params),
        ("caller_pide_enabled", Bool.toString (Print_Mode.PIDE_enabled ()))];
@@ -160,7 +164,7 @@ fun search report {provers, hammer_timeout, preplay_timeout, time_limit, stop_at
           val settings = captured @
             [("native_outcome", "some"), ("native_message", message), ("preplay_count", preplays),
              ("preplayed_count", preplays), ("reconstruction_source", source), ("candidate_count", "1")];
-        in {candidates = [command], settings = settings, stopped = true} end
+        in {candidates = [command], settings = settings} end
     | (Exn.Exn (Timeout.TIMEOUT _), NONE) => raise Hammer_Timeout
     | _ =>
         let val (_, (outcome, message)) = Exn.release returned

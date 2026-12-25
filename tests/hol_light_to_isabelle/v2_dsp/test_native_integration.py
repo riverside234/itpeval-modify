@@ -158,12 +158,15 @@ class NativeIntegrationTests(unittest.TestCase):
 
     def test_repair_returns_to_the_original_goal_if_the_method_took_a_wrong_turn(self):
         config = replace(self.config, provers=('simp',), target_timeout_s=900)
-        sketch = 'proof -\n have h: "False \\<or> True" by (rule disjI1)\n show ?thesis using h by simp\nqed'
+        sketch = ('proof -\n have h: "a = b \\<and> True \\<or> True" for a b :: nat by (rule disjI1)\n'
+                  ' show ?thesis using h by simp\nqed')
         result = Checker(config).check(control_record(sketch), force_hammer=True, backend_metadata=self.backend)
         self.assertTrue(result['verified'], result['verify_error'])
         repairs = [s for s in result['step_results'] if s['mode'] == 'terminal_repair']
         self.assertEqual([('remaining_goals', False), ('original_goal', True)],
                          [(s['repair_from'], s['success']) for s in repairs])
+        # auto could simplify the goal that the method left, but the original goal comes first.
+        self.assertEqual(0, result['search_summary']['simplification_attempts'])
         self.assertNotIn('disjI1', result['isabelle_proof'])
         self.assertIn('show ?thesis using h by simp', result['isabelle_proof'])
 
@@ -178,7 +181,7 @@ lemma v2_zero_mult: "v2_zero f \<Longrightarrow> v2_zero (\<lambda>x. c * f x)"
   sorry
 lemma v2_hidden: "v2_zero f \<Longrightarrow> v2_zero (\<lambda>x. 2 * f x)"
   sorry
-hide_fact v2_hidden
+hide_fact v2_hidden v2_zero_def
 '''
         sketch = r'''proof -
   have zero1: "sum f {1..m} = (\<Sum>i=1..n. if i \<le> m then f i else 0)"
@@ -218,22 +221,151 @@ qed'''
         self.assertTrue(result["verified"], result["verify_error"])
         self.assertEqual(0, result["search_summary"]["hammer_attempts"])
         found = [step["command"] for step in result["step_results"] if step["success"] and step["mode"] == "facts"]
-        chain = "chain of library rules"
-        self.assertEqual([chain, chain, chain, "library equation", chain, chain, chain], found[:4] + found[5:])
+        self.assertEqual(8, len(found))
+        self.assertLessEqual({"chain of library rules", "library equation"}, set(found))
         self.assertIn("apply -\napply (rule v2_zero_add, assumption, assumption)", result["isabelle_proof"])
-        for text in (found[4], result["isabelle_proof"]):
-            for name in ("v2_double_def", "v2_triple_def"):
-                self.assertIn(name, text)
         # Rules that take an expression apart do not count towards the three rules of a chain.
         self.assertGreater(result["isabelle_proof"].count("rule v2_zero_"), 3)
-        for name in ("sum.mono_neutral", "rule sum", "card_image", "atomize_elim, rule less_imp_Suc_add"):
+        for name in ("sum.mono_neutral", "rule sum", "card_image", "atomize_elim, rule less_imp_Suc_add",
+                     "v2_double_def", "v2_triple_def"):
             self.assertIn(name, result["isabelle_proof"])
         # The hidden lemma fits one gap best, but no proof can name it.
         self.assertTrue(all(step["success"] for step in result["step_results"] if step["mode"] == "reconstruction"))
         false = check(sketch.replace(r'if "m \<le> n" for', r'if "n \<le> m" for'))
         self.assertFalse(false["verified"])
         self.assertEqual(0, false["search_summary"]["facts_successes"])
-        self.assertEqual(4, false["search_summary"]["facts_attempts"])
+        self.assertEqual(3, false["search_summary"]["facts_attempts"])
+
+    def test_fitting_facts_unfold_definitions_and_find_what_the_gap_does_not_cite(self):
+        context = r'''
+definition v2_gap :: "nat \<Rightarrow> nat \<Rightarrow> nat" where "v2_gap m n = n - m"
+definition v2_wide :: "nat \<Rightarrow> nat \<Rightarrow> bool" where "v2_wide m n \<longleftrightarrow> 3 < v2_gap m n"
+definition v2_total :: "(nat \<Rightarrow> nat) \<Rightarrow> nat \<Rightarrow> bool" where "v2_total f a \<longleftrightarrow> f 0 = a"
+lemma v2_total_add: "v2_total f a \<Longrightarrow> v2_total g b \<Longrightarrow> v2_total (\<lambda>x. f x + g x) (a + b)"
+  sorry
+lemma v2_total_mult: "v2_total f a \<Longrightarrow> v2_total g b \<Longrightarrow> v2_total (\<lambda>x. f x * g x) (a * b)"
+  sorry
+lemma v2_total_const: "0 < c \<Longrightarrow> v2_total (\<lambda>x. c) c"
+  sorry
+lemma v2_witness: obtains f where "v2_total f a" "f 1 = 5"
+  sorry
+hide_fact v2_total_def
+'''
+        sketch = r'''proof -
+  have nested1: "v2_wide m (m + 5)" for m
+    sledgehammer
+  have uncited1: "v2_total (\<lambda>x. c) c" if pos1: "0 < c" for c
+    sledgehammer
+  have value1: "v2_total (\<lambda>x. f x + g x) (b + a)" if "v2_total f a" "v2_total g b" for f g a b
+    using that
+    sledgehammer
+  have parts1: "v2_wide 0 9 \<and> v2_total (\<lambda>x. Suc c) (Suc c)" for c
+    sledgehammer
+  have all1: "\<forall>c>0. v2_total (\<lambda>x. c) c"
+    sledgehammer
+  have square1: "v2_total (\<lambda>x. (f x)\<^sup>2) (a * a)" if "v2_total f a" for f a
+    using that
+    sledgehammer
+  obtain f where total1: "v2_total f 7" and at1: "f 1 = 5"
+    sledgehammer
+  show ?thesis by simp
+qed'''
+        config = replace(self.config, provers=("dsp_nonexistent_prover",))
+        result = Checker(config, native_factory=OnlyFacts).check(
+            control_record(sketch, extra_context=context), backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        for text in ("unfold v2_wide_def v2_gap_def", "rule v2_total_const, fact", "rule back_subst[where P=",
+                     "(intro conjI allI impI ballI)[1], fact", "unfold power2_eq_square, rule v2_total_mult",
+                     "atomize_elim, rule v2_witness, fast"):
+            self.assertIn(text, result["isabelle_proof"])
+
+    def test_chain_rejects_a_type_that_cannot_exist(self):
+        # No type has this class, so Isabelle rejects a proof that gives it to an unknown type.
+        context = r'''
+class v2_none = fixes v2_point :: 'a assumes v2_point: "v2_point \<noteq> v2_point"
+lemma v2_trap [intro]: "(x :: 'a :: v2_none) = y"
+  sorry
+definition v2_ok :: "nat \<Rightarrow> bool" where "v2_ok n \<longleftrightarrow> True"
+definition v2_fine :: "nat \<Rightarrow> bool" where "v2_fine n \<longleftrightarrow> True"
+lemma v2_ok_trap: "(\<forall>x y :: 'b. x = y) \<Longrightarrow> v2_ok n"
+  sorry
+lemma v2_ok_fine: "v2_fine n \<Longrightarrow> v2_ok n"
+  sorry
+lemma v2_fine_less: "n < Suc n \<Longrightarrow> v2_fine n"
+  sorry
+hide_fact v2_ok_def v2_fine_def
+'''
+        sketch = '''proof -
+  have ok1: "v2_ok 7"
+    sledgehammer
+  show ?thesis by simp
+qed'''
+        config = replace(self.config, provers=("dsp_nonexistent_prover",))
+        result = Checker(config, native_factory=OnlyFacts).check(
+            control_record(sketch, extra_context=context), backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertNotIn("v2_ok_trap", result["isabelle_proof"])
+        self.assertTrue(all(s["success"] for s in result["step_results"] if s["mode"] == "reconstruction"))
+
+    def test_sledgehammer_gets_a_second_round_on_what_auto_leaves(self):
+        # linarith cannot prove this goal, and without the fixed methods nothing else tries auto before.
+        goal = r"\<And>P Q (a::nat). (\<forall>x. P x \<longrightarrow> Q x) \<Longrightarrow> P a \<Longrightarrow> Q a"
+        config = replace(self.config, provers=("linarith",), hammer_timeout_s=20, target_timeout_s=900)
+        row = control_record(f'proof -\n show "{goal}"\n  sledgehammer\nqed', conclusion=goal)
+        result = Checker(config).check(row, force_hammer=True, backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual((1, 0, 1), tuple(result["search_summary"][name] for name in (
+            "hammer_attempts", "hammer_successes", "simplification_successes")))
+        self.assertIn("apply auto\ndone", result["isabelle_proof"])
+
+    def test_wrong_facts_are_dropped_and_hidden_assumptions_found(self):
+        sketch = r'''proof -
+  define g where "g x = x + (1::nat)"
+  have value1: "g 2 = 3" unfolding g_def by simp
+  have weak1: "m \<le> n" if "m < n" for m n :: nat
+    using that v2_no_such_fact less_imp_le[OF refl] by simp
+  have diff1: "\<exists>k. n = m + k" if "m \<le> n" for m n :: nat
+  proof -
+    obtain k where "n = m + k" using that by (metis le_Suc_ex)
+    then show ?thesis by blast
+  qed
+  have name1: "m < Suc (m + n)" for m n :: nat by (simp add: v2_no_such_fact)
+  show ?thesis by simp
+qed'''
+        result = Checker(self.config).check(control_record(sketch), backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        proof = result["isabelle_proof"]
+        self.assertIn('"g x = x + (1::nat)" for x', proof)
+        self.assertIn("using that less_imp_le", proof)
+        self.assertIn(r"using that \<open>m \<le> n\<close>", proof)
+        self.assertNotIn("v2_no_such_fact", proof)
+        repair, = (s for s in result["step_results"] if s["mode"] == "terminal_repair")
+        self.assertEqual(("method_error", True), (repair["repair_reason"], repair["success"]))
+
+    def test_a_claim_with_an_open_type_gets_the_number_type_of_the_target(self):
+        sketch = r'''proof -
+  have general1: "rev (rev xs) = xs" for xs
+    sledgehammer
+  have equal1: "of_nat m = of_nat n \<longleftrightarrow> m = n" for m n :: nat
+    sledgehammer
+  have list1: "rev (rev [True]) = [True]" by (rule general1)
+  show ?thesis by simp
+qed'''
+        config = replace(self.config, provers=("dsp_nonexistent_prover",))
+        result = Checker(config).check(control_record(sketch, conclusion="(i::int) + 0 = i"),
+                                       backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertIn(r'equal1: "(of_nat :: nat \<Rightarrow> int) m = of_nat n', result["isabelle_proof"])
+        # A general claim that has a proof stays general.
+        self.assertIn('general1: "rev (rev xs) = xs" for xs', result["isabelle_proof"])
+        shown = '''proof (intro allI)
+  fix m n
+  show "(of_nat m = of_nat n) = (m = n)"
+    sledgehammer
+qed'''
+        conclusion = r"\<forall>m n. (of_nat m = (of_nat n :: int)) = (m = n)"
+        result = Checker(config).check(control_record(shown, conclusion=conclusion), backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
 
     def test_failure_names_the_type_that_a_claim_left_open(self):
         config = replace(self.config, provers=('dsp_nonexistent_prover',))
@@ -244,6 +376,17 @@ qed'''
                 self.assertFalse(result['verified'])
                 self.assertIn('1 + 1 = ', result['verify_error'])
                 self.assertEqual(is_open, "open type: 'a" in result['verify_error'], result['verify_error'])
+        # The open type of a later claim has the same name. The first claim is finished and stays as it is.
+        row = control_record('''proof -
+  have sum1: "z = x + y" if "x + y = z" for x y z
+    using that by simp
+  have false1: "xs = ys" for xs ys
+    sledgehammer
+  show ?thesis by simp
+qed''', conclusion="(i::int) + 0 = i")
+        result = Checker(config).check(row, backend_metadata=self.backend)
+        self.assertIn("open type: 'a", result["verify_error"])
+        self.assertEqual(1, sum("have sum1" in s["command"] for s in result["step_results"]))
 
     def test_fitting_facts_cover_limits_and_derivatives(self):
         sketch = r'''proof -
@@ -273,19 +416,22 @@ qed'''
         self.assertNotIn('FalseE', result['isabelle_proof'])
         self.assertEqual(1, result['search_summary']['terminal_repair_successes'])
 
-    def test_terminal_repair_cannot_close_false_or_ignore_missing_facts(self):
+    def test_terminal_repair_cannot_close_false_or_use_the_target(self):
         config = replace(self.config, provers=('simp',))
         false = Checker(config).check(control_record('by simp', conclusion='False'),
                                        force_hammer=True, backend_metadata=self.backend)
         self.assertFalse(false['verified'])
         self.assertEqual(1, false['search_summary']['terminal_repair_attempts'])
         self.assertEqual(0, false['search_summary']['terminal_repair_successes'])
+        # The target is not a fact yet. A wrong name leaves a gap: it proves nothing by itself.
         for proof in ('by (rule v2_control)', 'by (rule nonexistent_fact)', 'by nonexistent_method'):
-            with self.subTest(proof=proof):
-                row = Checker(config).check(control_record(proof), backend_metadata=self.backend)
-                self.assertFalse(row['verified'])
-                self.assertEqual('sketch_step_failure', row['failure_category'])
-                self.assertEqual(0, row['search_summary']['terminal_repair_attempts'])
+            for conclusion, provable in (('True', True), ('False', False)):
+                with self.subTest(proof=proof, conclusion=conclusion):
+                    row = Checker(config).check(control_record(proof, conclusion=conclusion),
+                                                force_hammer=True, backend_metadata=self.backend)
+                    self.assertEqual(provable, row['verified'], row['verify_error'])
+                    self.assertEqual(1, row['search_summary']['terminal_repair_attempts'])
+                    self.assertNotIn(proof, row.get('isabelle_proof') or '')
 
     def test_finite_induction_uses_case_premises_and_explicit_witnesses(self):
         # A generic set theorem, independent of the dataset's substitution operators.
@@ -321,27 +467,26 @@ qed'''
                                 directory=Checker(config).directory("timeout-hammer-"))
         self.assertTrue(result['ok'], result)
         row = result['result']
-        self.assertEqual(1, row['search_summary']['candidate_timeouts'])
+        # A method that needs more time gets a second and longer try.
+        self.assertEqual(2, row['search_summary']['candidate_timeouts'])
         self.assertEqual(1, row['search_summary']['hammer_successes'])
         self.assertNotIn('dsp_regression_delay', row['isabelle_proof'])
         self.assertNotIn('apply (rule conjI)', row['isabelle_proof'])
 
-    def test_partial_candidate_timeout_retries_heuristic_from_saved_state(self):
+    def test_a_slow_method_does_not_delay_the_others(self):
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case
-        # Both candidates share twice the step limit. A tiny limit lets a busy
-        # machine spend all of it on the first timeout, so leave a real margin.
-        config = replace(self.config, step_timeout_s=2)
-        case = timeout_hammer_case(config)
-        class RetryNative(NativeSearch):
+        case = timeout_hammer_case(self.config)
+        class SlowFirst(NativeSearch):
             def request(self, record, sketch, **options):
                 options['heuristics'] = (case.candidate, 'by simp')
                 return super().request(record, sketch, **options)
-        result = Checker(config, native_factory=RetryNative).check(case.record, backend_metadata=self.backend)
+        result = Checker(self.config, native_factory=SlowFirst).check(case.record, backend_metadata=self.backend)
         self.assertTrue(result['verified'], result['verify_error'])
-        attempts = [s for s in result['step_results'] if s['mode']=='heuristic']
-        self.assertEqual([False, True], [s['success'] for s in attempts])
-        self.assertEqual('candidate', attempts[0]['timeout_scope'])
-        self.assertEqual(attempts[0]['source_state'], attempts[1]['source_state'])
+        # The methods run at the same time, and the first proof ends the others. Isabelle notices this in
+        # a sleeping method only after a second.
+        self.assertEqual(['by simp'], [s['command'] for s in result['step_results']
+                                       if s['mode'] == 'heuristic' and s['success']])
+        self.assertLess(result['search_summary']['heuristic_seconds'], 2)
         self.assertEqual(0, result['search_summary']['hammer_attempts'])
         self.assertNotIn('dsp_regression_delay', result['isabelle_proof'])
         self.assertNotIn('apply (rule conjI)', result['isabelle_proof'])
@@ -351,15 +496,11 @@ qed'''
         config = replace(self.config, step_timeout_s=0.1, provers=('simp',))
         row = {**timeout_hammer_case(config).record,
                'isabelle_sketch':'by (rule conjI, dsp_regression_delay)'}
-        class FixedMethods(NativeSearch):
-            def request(self, record, sketch, **options):
-                return super().request(record, sketch, **{**options, 'heuristics': ('by simp',)})
-        result = Checker(config, native_factory=FixedMethods).check(row, backend_metadata=self.backend)
+        result = Checker(config).check(row, force_hammer=True, backend_metadata=self.backend)
         self.assertTrue(result['verified'], result['verify_error'])
         stats = result['search_summary']
         self.assertEqual(1, stats['terminal_method_timeouts'])
         self.assertEqual(0, stats['candidate_timeouts'])
-        self.assertEqual(0, stats['heuristic_attempts'])
         self.assertEqual(1, stats['terminal_repair_successes'])
         self.assertEqual(1, stats['hammer_successes'])
         source = next(s for s in result['step_results'] if s.get('timeout_scope')=='terminal_method')
@@ -429,9 +570,9 @@ qed'''
                 return super().request(record,sketch,**options)
         row=Checker(config,native_factory=SlowNative).check(case.record,backend_metadata=self.backend)
         self.assertTrue(row['verified'],row['verify_error'])
-        # Each candidate gets a quarter of the step limit, and all of them together twice that limit.
+        # Each candidate gets two tries, which together last less than half of the step limit.
         self.assertGreaterEqual(row['search_summary']['candidate_timeouts'],1)
-        self.assertLessEqual(row['search_summary']['heuristic_attempts'],8)
+        self.assertLessEqual(row['search_summary']['heuristic_attempts'],40)
         self.assertEqual(1,row['search_summary']['hammer_successes'])
         self.assertNotIn('dsp_regression_delay',row['isabelle_proof'])
 
@@ -570,6 +711,7 @@ qed'''
         self.assertEqual("native_tactic", settings["reconstruction_source"])
         self.assertIn("falsify = SOME false", " ".join(settings["native_parameters"].split()))
         self.assertIn("abduce = SOME 0", settings["native_parameters"])
+        self.assertIn("minimize = false", settings["native_parameters"])
         self.assertEqual("0", settings["preplay_count"])
         self.assertGreater(int(settings["candidate_count"]), 0)
         self.assertTrue(any(row["mode"] == "reconstruction" and row["success"]
@@ -713,9 +855,10 @@ qed'''
             ("proof (cases True)\n case True then show ?thesis by simp\nqed simp_all", None),
             ("proof - show ?thesis using TrueI sledgehammer [timeout = 5] qed", None),
             ("apply simp\ndone", None),
-            ("by", "sketch_step_failure"),
+            # A by without a proper method is a gap like one whose method fails.
+            ("by", None),
+            ("by\n unfold True_def\n rule refl", None),
             ("by simp\nqed", "sketch_step_failure"),
-            ("by\n unfold True_def\n rule refl", "sketch_step_failure"),
             ("proof -\n show ?thesis by simp", "incomplete_proof"),
             ("I could not find a proof.", "rejected_proof"),
         ):

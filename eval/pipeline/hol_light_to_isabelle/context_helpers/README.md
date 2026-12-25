@@ -51,16 +51,25 @@ so a provider can serve it from its prompt cache. The user prompt holds only
 the target's own material. In the context and expand arms that is:
 
 - **Isabelle references.** The active locale or context, the definitions behind
-  the target statement (two levels), the definitions that the HOL Light proof
+  the target statement (four levels), the definitions that the HOL Light proof
   names, and at most `max_fact_candidates` facts with their definitions. Facts
   rank by the rare names they share with the target and by their distance from
   it. A name that only the HOL Light side uses counts half.
+- **Further facts by name.** The next `max_fact_names` facts in the same order,
+  without their statements. The search can use a fact that the Sketch only names.
 - **HOL Light references.** The selected statement, the definitions behind it,
   and each earlier declaration that the followed proofs name. Theorems appear
   without proofs. A program that contains a proof or exceeds 400 characters is
   left out and reported as `program_omitted`.
 - **Helper proofs** in the expand arms. The HOL Light references then leave out
   the statement of a helper that appears with its proof.
+
+The references come from the theory before the target, from its imports in the
+dataset, and from theories of the Archive of Formal Proofs that the theory itself
+imports (`external/afp-2026/thys`; without that folder they are left out). A
+declaration inside a closed block, such as an `instantiation` or an anonymous
+`context`, appears with the header of its block. One that later text cannot name is
+left out.
 
 The selection stops when no related declaration is left. The caps are upper
 limits, and most prompts stay well below them.

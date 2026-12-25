@@ -217,16 +217,19 @@ class RsumRegressionTests(unittest.TestCase):
                      'informal_proof':'Apply the triangle inequality and bound each scaled summand.'}
         draft = build_sketch_prompt(draft_row)
         for prompt in (direct, draft):
-            for phrase in ('bare sledgehammer is not a complete proof body',
+            for phrase in ('Always return a whole proof', 'bare sledgehammer is not a complete proof body',
                            # What Isabelle never repairs, and names that do not exist there.
                            'rejects it at the first step that fails', 'leave a gap instead of guessing',
-                           'nlinarith and omega, do not exist', 'linarith and presburger take no facts',
+                           'nlinarith and omega do not exist', 'linarith and presburger take no facts',
                            'rule method resolves', 'only the variables after for can be instantiated',
                            # Claims that mean what was intended.
                            'types each claim on its own', 'Give a type to every variable',
                            'have takes no fixes, assumes or shows', 'End every label with a digit',
+                           'Cite its premises by these labels, not as that',
                            # Steps that search cannot find alone.
-                           'Search cannot find the target itself', 'case splits, inductions or witnesses',
+                           'one small step from at most three facts',
+                           'a more general form of it and later theorems are not available',
+                           'case splits, inductions or witnesses',
                            'sum.mono_neutral_left', 'one closure rule per operation',
                            'linarith treats each product as one unknown', 'sign conditions'):
                 self.assertIn(phrase, prompt.system_prompt)

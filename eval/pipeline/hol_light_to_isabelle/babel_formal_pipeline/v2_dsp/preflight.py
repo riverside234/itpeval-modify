@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict, replace
 import json
 
-from ..common import LAB_REPO_ROOT, RESULTS_DIR, key, latest_records, repo_path, require_source, validate_layout
+from ..common import (
+    LAB_REPO_ROOT, RESULTS_DIR, fingerprint, key, latest_records, repo_path, require_source, validate_layout,
+)
 from ..extract_hol_light import DEFAULT_OUTPUT as DEFAULT_INPUT
 from ..sanitize_isabelle import sanitize_target
 from .checker import Checker
@@ -35,6 +38,13 @@ def control_record(proof: str, *, source: str = "babel-formal", sketch_source="d
     return export_record(record, expected_source=source, sketch_source=sketch_source)
 
 
+def with_provers(config: DspConfig, backend: dict, provers: tuple[str, ...]) -> tuple[DspConfig, dict]:
+    """The same backend with other provers. Its files were checked once, so do not hash them again."""
+    actual = replace(config, provers=provers)
+    identity = {**{k: v for k, v in backend.items() if k != "backend_fingerprint"}, "config": asdict(actual)}
+    return actual, {**identity, "backend_fingerprint": fingerprint(identity)}
+
+
 def preflight(record: dict, *, config: DspConfig, controls: bool = True,
               backend_metadata: dict | None = None, results_dir: str = RESULTS_DIR,
               sketch_source: str = "draft", native_factory=None) -> dict:
@@ -49,20 +59,29 @@ def preflight(record: dict, *, config: DspConfig, controls: bool = True,
             good = checker.check(control("by simp"), backend_metadata=backend)
             hammer = checker.check(control('proof -\n show "True"\n sledgehammer\nqed'),
                                     force_hammer=True, backend_metadata=backend)
-            bad = checker.check(control("by (v2_missing_negative_control_method)"), backend_metadata=backend)
             admitted = checker.check(control("proof -\n sorry\nqed"), backend_metadata=backend)
-            self_reference = checker.check(control("by (rule v2_control)"), backend_metadata=backend)
+            # A by that names an unknown method or fact leaves a gap, and the search must not close a false
+            # one. With this one prover it ends at once.
+            weak_config, weak_backend = with_provers(config, backend, ("simp",))
+            weak = Checker(weak_config, results_dir=results_dir, native_factory=native_factory)
+            bad = weak.check(control("by (v2_missing_negative_control_method)", conclusion="False"),
+                             backend_metadata=weak_backend)
+            self_reference = weak.check(control("by (rule v2_control)", conclusion="False"),
+                                        backend_metadata=weak_backend)
             later_reference = control("by (rule v2_later_secret)", conclusion="False")
             later_reference["isabelle_theory_template"] = later_reference["isabelle_theory_template"].rsplit("end", 1)[0] + 'lemma v2_later_secret: "False" sorry\nend\n'
-            later = checker.check(later_reference, backend_metadata=backend)
+            later = weak.check(later_reference, backend_metadata=weak_backend)
+
+            def unproved(row):
+                return not row["verified"] and row["failure_category"] == "missing_reconstruction"
             result.update({
                 "valid_control_verified": bool(good["verified"]),
                 "hammer_control_verified": bool(hammer["verified"]) and any(
                     row["mode"] == "hammer" and row["success"] for row in hammer["step_results"]),
-                "invalid_control_rejected": not bad["verified"] and bad["failure_category"] == "sketch_step_failure",
+                "invalid_control_rejected": unproved(bad),
                 "admitted_control_rejected": not admitted["verified"] and admitted["failure_category"] == "rejected_proof",
-                "self_reference_rejected": not self_reference["verified"] and self_reference["failure_category"] == "sketch_step_failure",
-                "later_reference_rejected": not later["verified"] and later["failure_category"] == "sketch_step_failure",
+                "self_reference_rejected": unproved(self_reference),
+                "later_reference_rejected": unproved(later),
                 "controls": {"valid": good, "hammer": hammer, "invalid": bad, "admitted": admitted,
                              "self_reference": self_reference, "later_reference": later},
             })
@@ -79,7 +98,6 @@ def preflight(record: dict, *, config: DspConfig, controls: bool = True,
                                       "timeout" if isinstance(exc, TimeoutError) else "preflight_error")
     directory = repo_path(results_dir) / "preflight"
     directory.mkdir(parents=True, exist_ok=True)
-    from ..common import fingerprint
     path = directory / (fingerprint({"key": key(record), "mode": sketch_source})[:20] + ".json")
     result["report_path"] = str(path)
     path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

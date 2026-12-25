@@ -17,7 +17,7 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.workflow import mark_fa
 
 from .answers import collect_answers
 
-DRAFT_PROMPT_VERSION = "draft_request_p2"
+DRAFT_PROMPT_VERSION = "draft_request_p3"
 DRAFT_CLOSING = "Return only the numbered proof steps."
 
 # The Draft counterpart of the direct Sketch rules. Rules about Isabelle syntax and search stay in the Sketch request.
@@ -29,16 +29,19 @@ SYSTEM_PROMPT = "\n\n".join([
     "OUTPUT\n"
     "- Return only the proof, in steps headed ### Step 1, ### Step 2 and so on: no formal proof code, tactic "
     "names, LaTeX or remarks about the translation.\n"
+    "- Always return a whole proof, never a refusal or an explanation. When a step resists, carry its argument "
+    "as far as you can and claim only the smallest parts that stay open.\n"
     "- In each step write Claim: with one mathematical assertion, then Justification: with the definitions, "
     "assumptions, facts and earlier steps that give it. The last step is the conclusion of the oracle.\n"
     "- Write prose with inline formulas, in the notation and identifiers of the oracle and its context. "
     "Introduce every new variable with its type and role. Say which cases, induction hypotheses and local "
     "assumptions a claim depends on, and where they end.\n"
-    "- Every claim can fail in Isabelle, so prefer the shortest sound proof with few claims. Do not split what "
-    "one fact or one routine calculation gives.",
+    "- Every claim can fail in Isabelle, so prefer the shortest sound proof and make every claim easy: one "
+    "small step from at most three facts that you could name. Split a larger step, but not one that a single "
+    "fact or routine calculation gives.",
     "STEPS THAT ISABELLE CAN CHECK\n"
-    "- Each step should be one small step from facts that you know to exist. Never treat the goal, or a "
-    "restatement of it, as known: write out its argument, unless one supplied or library fact gives it.\n"
+    "- The goal itself, a more general form of it and later theorems are not available: write out the "
+    "argument, unless one supplied or library fact gives it.\n"
     "- Isabelle rarely finds case splits, inductions or witnesses, and it is weak on sets, functions, sums, "
     "derivatives, integrals and limits. Do that part in the draft:\n"
     "  - Sets and functions: prove an equality or inclusion for an arbitrary element, and give every witness "
@@ -47,17 +50,19 @@ SYSTEM_PROMPT = "\n\n".join([
     "terms, reindexing by a named injective map, exchange of two sums, or a disjoint split.\n"
     "  - Derivatives, continuity, integrability, limits: treat a compound expression one operation at a time, "
     "and name what each part needs.\n"
+    "  - Related notions, such as has_integral, integrable and the value of an integral, or continuity on a "
+    "set and at a point: make a change from one to another, of the set or of the variable a step of its own.\n"
     "  - Inequalities between products: name the factor bounds and the sign of each factor.\n"
-    "  - Recursive functions and defined constants: split every argument that the equations inspect, and name "
-    "the definition or the fact that characterizes the constant.",
+    "  - Defined constants: unfold one together with the constants in its definition, or name a fact that "
+    "characterizes it. For a recursive function split every argument that its equations inspect.",
     "CONTEXT AND FACTS\n"
     "- The oracle declaration and the Isabelle context are authoritative: keep their types, quantifiers, "
     "hypotheses, locale parameters and notation. The proof prefix has already been executed. Assume only the "
     "oracle's hypotheses and those of its active locale.\n"
-    "- Supplied Isabelle facts are available even where their proof is missing or is sorry. Name the fact that "
-    "a step uses, with its instance and the premises to check. Never use the target itself or a later "
-    "declaration. A HOL Light name is not an Isabelle fact; a comment (* HOL Light: NAME *) marks a match by "
-    "name only.",
+    "- Use the supplied Isabelle facts, whose proofs are left out, and library facts that you know. Name the "
+    "fact that a step uses, with its instance and the premises to check. Never use the target itself or a "
+    "later declaration. A notion that is not defined here comes from an imported theory. A HOL Light name is "
+    "not an Isabelle fact, and a constant of the same name can mean something else.",
     "TRANSLATION\n"
     "- Translate the argument, not the script. First compare the goal with all supplied Isabelle facts, also "
     "those that the source does not mention. Where such a fact or a library fact gives what the source derives "
@@ -73,8 +78,7 @@ SYSTEM_PROMPT = "\n\n".join([
     f"- {SUPPORT_TITLE} show how the source proves facts that the selected proof uses. Consult one only for a "
     "helper that no Isabelle fact gives. Then turn its relevant steps into steps of the draft, placed before "
     "the claims that use it, and justify every premise.\n"
-    "- A possible Isabelle counterpart is one of the supplied facts. Check its types, premises and conclusion "
-    "before applying it.",
+    "- A possible Isabelle counterpart is one of the supplied facts. Check its types, premises and conclusion.",
     "Before answering, check that each step follows from what it names, every variable is introduced, and the "
     "last step is the exact conclusion of the oracle.",
 ])

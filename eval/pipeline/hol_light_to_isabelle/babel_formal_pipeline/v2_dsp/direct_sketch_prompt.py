@@ -8,7 +8,7 @@ from .sketch_prompt import (
     CLOSING, ISABELLE_OUTPUT_RULES, ISABELLE_PROOF_REQUIREMENTS, helper_rules, isabelle_sections, proof_state_rules, section,
 )
 
-DIRECT_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_direct_p13"
+DIRECT_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_direct_p14"
 
 TRANSLATION_RULES = (
     "TRANSLATION\n"

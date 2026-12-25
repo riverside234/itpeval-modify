@@ -4,7 +4,7 @@ from ...babel_formal_pipeline.v2_dsp.direct_sketch_prompt import build_direct_sk
 from ...context_helpers.prompts import direct_prompt_version
 from ..common import SOURCE, require_source
 
-DIRECT_PROMPT_VERSION = "hundred_theorems_dsp_isabelle2026_direct_p13"
+DIRECT_PROMPT_VERSION = "hundred_theorems_dsp_isabelle2026_direct_p14"
 
 
 def build_direct_sketch_prompt(record: dict) -> Prompt:

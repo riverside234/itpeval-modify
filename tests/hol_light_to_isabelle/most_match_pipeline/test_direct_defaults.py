@@ -100,7 +100,7 @@ class DirectDefaultTests(unittest.TestCase):
                        'never fix or assume them again'):
             self.assertIn(phrase, direct.system_prompt)
             self.assertIn(phrase, draft.system_prompt)
-        self.assertEqual('most_match_sketch_v8', draft.version)
+        self.assertEqual('most_match_sketch_v9', draft.version)
         self.assertNotIn('draft', direct.system_prompt.lower())
 
     def test_repair_diagnostics_retain_inner_failure_and_report_success_separately(self):
@@ -155,13 +155,13 @@ class CompactCanonRegressionTests(unittest.TestCase):
         raw = extract_records(topic='Canonical_Models', target_key='compact_canon_qfree')[0]
         record = export_dsp.export_record(raw, sketch_source=MODE)
         prompt = build_direct_sketch_prompt(record)
-        self.assertEqual('most_match_direct_sketch_v10', prompt.version)
+        self.assertEqual('most_match_direct_sketch_v11', prompt.version)
         self.assertIn(raw['hol_light_proof'], prompt.user_prompt)
         self.assertIn(raw['isabelle_prompt_context'], prompt.user_prompt)
         self.assertNotIn(raw['isabelle_theory_template'], prompt.user_prompt)
         self.assertLessEqual(len(raw['isabelle_prompt_context']), 8000)
         for phrase in ('mono[OF sub pV]', 'order of binders',
-                       'prove their equality', 'obtains declaration'):
+                       'first prove A = B', 'obtains declaration'):
             self.assertIn(phrase, prompt.system_prompt)
         self.assertEqual(self.row['hol_light_proof'], raw['hol_light_proof'])
         self.assertEqual(self.row['isabelle_statement'], raw['isabelle_statement'])
@@ -169,7 +169,7 @@ class CompactCanonRegressionTests(unittest.TestCase):
         self.assertIn('HELPER APPLICATIONS', draft.system_prompt)
         self.assertIn(raw['isabelle_prompt_context'], draft.user_prompt)
         self.assertNotIn(raw['hol_light_proof'], draft.user_prompt)
-        self.assertEqual('most_match_sketch_v8', draft.version)
+        self.assertEqual('most_match_sketch_v9', draft.version)
 
     def test_terminal_timeout_metrics_and_failed_repair_keep_actual_search_error(self):
         original = dict(mode='search', success=False, source_state='9', line='56',
