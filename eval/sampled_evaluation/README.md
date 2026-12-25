@@ -332,9 +332,9 @@ the same sample. Offline inspections report problems with context preparation.
 
 The three datasets share this workflow. The Sketch profile still defaults to
 the API. The `--proof-completion` flag routes Local, Feedback Repair and Full
-to local `Qwen/Qwen4-35B-A3B` with `xhigh` reasoning on port 30003.
-[Start and check the Qwen4 server](../../vllm/README.md#local-qwen4-proof-completion)
-in its Python 3.12 environment before using the local profile. A missing
+to local Muse Glimmer 1.5 30B with `xhigh` reasoning on port 30004.
+[Start and check its server](../../vllm/README.md#local-muse-glimmer-proof-completion)
+in the Python 3.12 environment before using the local profile. A missing
 manifest stops the run. A local inference failure never sends the prompt
 to a paid API.
 
@@ -353,10 +353,12 @@ python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50 --proof-completi
 
 - `--model` and `--llm-config PATH` select Sketch inference only.
 - `--completion-llm-config sketch` explicitly uses the Sketch model for all
-  completion attempts. A JSON profile path selects another model.
+  completion attempts. A JSON profile path selects another model, for example
+  `eval/configs/inference/qwen4_completion.example.json` for the
+  [local Qwen4 server](../../vllm/README.md#local-qwen4-proof-completion).
 - `--completion-concurrency N` sets the completion limit independently of
   Sketch generation. Local inference defaults to the server's `max_num_seqs`
-  (four in the example), capped by `--workers`. API completion defaults to
+  (16 for Muse Glimmer), capped by `--workers`. API completion defaults to
   the Sketch concurrency. One theorem holds one worker throughout.
 - Both overlap and `--staged` work with API Sketch and local completion.
   A local **Sketch** profile needs `--sketch-concurrency 1` and uses staged
@@ -403,9 +405,10 @@ Sketches or checked proofs.
 - With two compatible results already saved in the same mode, increasing
   the count to 50 needs 48 new Sketches and proof checks. Use `--no-resume`
   to regenerate the selected mode on the frozen sample.
-- Baseline files remain in `expand/`. Local Qwen4 uses
-  `expand/proof-completion-qwen4-xhigh/` with separate Sketch history,
-  verified proofs, outcomes, and logs. The shared Sketch model uses
+- Baseline files remain in `expand/`. Local Muse Glimmer uses
+  `expand/proof-completion-muse-glimmer-xhigh/` with separate Sketch history,
+  verified proofs, outcomes, and logs. Local Qwen4 keeps
+  `expand/proof-completion-qwen4-xhigh/`. The shared Sketch model uses
   `expand/proof-completion/`. Other completion profiles have a profile
   digest suffix. `--export-theories` uses the selected mode.
 - The summary and failure report live under `eval-res/` and `eval-res/failure/`

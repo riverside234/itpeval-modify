@@ -253,7 +253,17 @@ class SampledEvaluationTests(unittest.TestCase):
             report = next((self.work / "eval-res" / "failure").glob("*n2-*.md"))
             self.assertIn("Sketch refused by the safety guard", report.read_text(encoding="utf-8"))
 
-    def test_default_completion_uses_local_qwen4_and_never_rewrites_baseline(self):
+    def test_result_folders_are_named_after_the_prover(self):
+        name = completion_config.prover_name
+        self.assertEqual("muse-glimmer-xhigh", name())
+        for prover, profile in completion_config.PROVERS.items():
+            self.assertEqual(prover, name(profile))
+            self.assertEqual(prover, name(repo_path(profile)))
+        copy = self.work / "own.json"
+        copy.write_bytes(repo_path(completion_config.DEFAULT_PROFILE).read_bytes())
+        self.assertRegex(name(copy), "^[0-9a-f]{10}$")
+
+    def test_default_completion_uses_local_muse_glimmer_and_never_rewrites_baseline(self):
         activity = Counter()
         backend = {"backend": "isabelle-native", "isabelle_version": "Isabelle2026", "backend_fingerprint": "fixture"}
 
@@ -292,17 +302,21 @@ class SampledEvaluationTests(unittest.TestCase):
             profile = json.loads(repo_path(completion_config.DEFAULT_PROFILE).read_text(encoding="utf-8"))
             profile.update(server_manifest=str(state["manifest_path"]), base_url=state["profile"]["base_url"])
             state["manifest"].update({k: profile[k] for k in ("model", "model_revision", "tokenizer_revision")})
-            state["manifest"]["settings"].update(reasoning_parser="qwen4", max_num_seqs=4)
+            state["manifest"]["settings"].update(reasoning_parser="muse_glimmer", max_num_seqs=4)
             state["model"] = profile["model"]
             state["content"] = "<think>PRIVATE_REASONING</think>by simp"
             state["manifest_path"].write_text(json.dumps(state["manifest"]), encoding="utf-8")
             state["profile_path"].write_text(json.dumps(profile), encoding="utf-8")
-            with patch.object(completion_config, "DEFAULT_PROFILE", str(state["profile_path"])), patch(
-                    "sys.argv", [*args, "--proof-completion"]):
+            local = str(state["profile_path"])
+            for patcher in (patch.object(completion_config, "DEFAULT_PROFILE", local),
+                            patch.dict(completion_config.PROVERS, {"muse-glimmer-xhigh": local})):
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            with patch("sys.argv", [*args, "--proof-completion"]):
                 self.assertEqual(0, runner.main())
-                report, = report_dir.glob("*-proof-completion-qwen4-xhigh.md")
+                report, = report_dir.glob("*-proof-completion-muse-glimmer-xhigh.md")
                 text = report.read_text(encoding="utf-8")
-                self.assertIn("Qwen/Qwen4-35B-A3B", text)
+                self.assertIn("GuilhermeCBR/Muse-Glimmer-1.5-30B-W8", text)
                 self.assertIn("xhigh", text)
                 self.assertIn("84", text)
                 self.assertIn("48", text)
@@ -315,13 +329,12 @@ class SampledEvaluationTests(unittest.TestCase):
             chats = [payload for path, payload in state["calls"] if path == "/v1/chat/completions"]
             self.assertEqual(2, len(chats))
             for payload in chats:
-                self.assertEqual("xhigh", payload["chat_template_kwargs"]["reasoning_effort"])
-                self.assertEqual("Qwen/Qwen4-35B-A3B", payload["model"])
-            results = read_jsonl(base / "proof-completion-qwen4-xhigh" / "verified.jsonl")
+                self.assertEqual({"reasoning_effort": "xhigh"}, payload["chat_template_kwargs"])
+                self.assertEqual("GuilhermeCBR/Muse-Glimmer-1.5-30B-W8", payload["model"])
+            results = read_jsonl(base / "proof-completion-muse-glimmer-xhigh" / "verified.jsonl")
             self.assertNotIn("PRIVATE_REASONING", str(results))
             self.assertTrue(all(row["verified"] for row in results))
-            with patch.object(completion_config, "DEFAULT_PROFILE", str(state["profile_path"])), patch(
-                    "sys.argv", [*args, "--count", "3", "--proof-completion"]):
+            with patch("sys.argv", [*args, "--count", "3", "--proof-completion"]):
                 self.assertEqual(0, runner.main())
             self.assertEqual(3, activity["complete"])
             self.assertEqual(3, activity["sketch"])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -34,29 +35,51 @@ def cache_environment(*, create: bool = True) -> dict[str,str]:
     return result
 
 
-def read_config(path: str | Path = "vllm/server.example.json") -> dict:
+def memory_limits(config: dict) -> list[int]:
+    """The memory limit of each GPU in bytes, from one number for all GPUs or one for each."""
+    gpus = config["tensor_parallel_size"]*config.get("pipeline_parallel_size",1)
+    limits = config["gpu_memory_limit_gb"]
+    if not isinstance(limits,list) or len(limits)==1:
+        limits = (limits if isinstance(limits,list) else [limits])*gpus
+    if len(limits)!=gpus or any(isinstance(limit,bool) or not isinstance(limit,(int,float))
+                                or not 0<limit<math.inf for limit in limits):
+        raise ValueError(f"gpu_memory_limit_gb must be one positive number, or one for each of the {gpus} GPUs")
+    return [round(limit*10**9) for limit in limits]
+
+
+def read_config(path: str | Path = "vllm/server.example.json", *, memory_limit: list[float] | None = None) -> dict:
     data = json.loads(repo_path(path).read_text(encoding="utf-8"))
     expected = {"model","revision","model_dir","host","port","cuda_visible_devices","dtype",
                 "quantization","tensor_parallel_size","max_model_len","max_num_seqs",
-                "gpu_memory_utilization","manifest","log","expected_versions"}
-    if not isinstance(data,dict) or set(data) != expected:
+                "manifest","log","expected_versions"}
+    if not isinstance(data,dict) or set(data)-{"pipeline_parallel_size"} not in (
+            expected|{"gpu_memory_utilization"},expected|{"gpu_memory_limit_gb"}):
         raise ValueError("server config must contain exactly the documented server.example.json fields")
+    if memory_limit:
+        if "gpu_memory_limit_gb" not in data:
+            raise ValueError("--gpu-memory-limit-gb needs a server config with gpu_memory_limit_gb")
+        data["gpu_memory_limit_gb"] = memory_limit
     if not isinstance(data["model"],str) or not data["model"].strip():
         raise ValueError("missing checkpoint model ID")
     if not re.fullmatch(r"[0-9a-f]{40}",data["revision"]):
         raise ValueError("revision must be a full checkpoint commit")
     if not isinstance(data["host"],str) or not data["host"]:
         raise ValueError("missing host")
-    for name in ("port","tensor_parallel_size","max_model_len","max_num_seqs"):
-        if isinstance(data[name],bool) or not isinstance(data[name],int) or data[name]<1:
+    for name in ("port","tensor_parallel_size","pipeline_parallel_size","max_model_len","max_num_seqs"):
+        value = data.get(name,1)
+        if isinstance(value,bool) or not isinstance(value,int) or value<1:
             raise ValueError(name+" must be a positive integer")
-    if data["port"]>65535 or data["max_model_len"]>262144:
-        raise ValueError("invalid port or context exceeds the native Qwen context")
+    if data["port"]>65535 or data["max_model_len"]>(1048576 if "Muse-Glimmer" in data["model"] else 262144):
+        raise ValueError("invalid port or context exceeds the native context of the model")
+    if data.get("pipeline_parallel_size",1)>4:
+        raise ValueError("pipeline_parallel_size must be at most 4")
     if data["dtype"] not in {"bfloat16","float16","auto"}:
         raise ValueError("unsupported dtype")
     if data["quantization"] is not None and not isinstance(data["quantization"],str):
         raise ValueError("quantization must be null or an explicit method")
-    if (isinstance(data["gpu_memory_utilization"],bool)
+    if "gpu_memory_limit_gb" in data:
+        memory_limits(data)
+    elif (isinstance(data["gpu_memory_utilization"],bool)
             or not isinstance(data["gpu_memory_utilization"],(int,float))
             or not 0<data["gpu_memory_utilization"]<1):
         raise ValueError("gpu_memory_utilization must be in (0, 1)")

@@ -21,6 +21,15 @@ QWEN_MODEL = "Qwen/Qwen3.8-27B"
 QWEN_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
 
 
+def local_thinking(model: str) -> tuple[str, tuple[str, ...]]:
+    """The parser with which vLLM separates a model's thinking from its answer, and the model's thinking levels."""
+    if "Muse-Glimmer" in model:
+        return "muse_glimmer", ("low", "medium", "high", "xhigh")
+    if model.startswith("Qwen/Qwen4-"):
+        return "qwen4", ("low", "high", "xhigh")
+    return "qwen3", ("low", "medium", "xhigh")
+
+
 def repository_path(path: str | Path) -> Path:
     root = REPO_ROOT.resolve()
     path = Path(path).expanduser()
@@ -115,11 +124,11 @@ class InferenceConfig:
                 raise ValueError("vllm requires base_url")
             if self.enable_thinking is None:
                 raise ValueError("vllm requires explicit enable_thinking")
-            if self.model.startswith("Qwen/Qwen4-"):
-                if self.enable_thinking and self.reasoning_effort not in {"low", "high", "xhigh"}:
-                    raise ValueError("Qwen4 thinking effort must be low, high, or xhigh")
-            elif self.enable_thinking and self.reasoning_effort not in {"low","medium","xhigh"}:
-                raise ValueError("Qwen thinking effort must be low, medium, or xhigh; GPT high is not supported")
+            parser, levels = local_thinking(self.model)
+            if self.enable_thinking and self.reasoning_effort not in levels:
+                raise ValueError(f"the reasoning_effort of {self.model} must be one of {', '.join(levels)}")
+            if not self.enable_thinking and parser == "muse_glimmer":
+                raise ValueError("Muse Glimmer always thinks, so its profile needs enable_thinking=true")
             if not self.enable_thinking and self.reasoning_effort is not None:
                 raise ValueError("disable thinking with reasoning_effort=null")
             for name in ("model_revision","tokenizer_revision"):
@@ -141,6 +150,8 @@ class InferenceConfig:
         return {name:getattr(self,name) for name in names if getattr(self,name) is not None}
 
     def template_kwargs(self) -> dict:
+        if local_thinking(self.model)[0] == "muse_glimmer":
+            return {"reasoning_effort":self.reasoning_effort}  # Its chat template has no switch for thinking.
         result = {"enable_thinking":self.enable_thinking}
         if self.enable_thinking:
             result["reasoning_effort"] = self.reasoning_effort
@@ -184,8 +195,9 @@ class InferenceConfig:
             raise ValueError("server manifest base_url mismatch")
         if not isinstance(identity["settings"],dict) or not isinstance(identity["versions"],dict):
             raise ValueError("incomplete server manifest")
-        if self.model.startswith("Qwen/Qwen4-") and identity["settings"].get("reasoning_parser") != "qwen4":
-            raise ValueError("Qwen4 requires a server manifest with the qwen4 reasoning parser")
+        parser = local_thinking(self.model)[0]
+        if parser != "qwen3" and identity["settings"].get("reasoning_parser") != parser:
+            raise ValueError(f"{self.model} requires a server manifest with the {parser} reasoning parser")
         if not isinstance(identity["model_path"],str) or not identity["model_path"]:
             raise ValueError("server manifest has no model path")
         if not isinstance(identity["versions"].get("vllm"),str) or not identity["versions"]["vllm"]:
@@ -220,7 +232,7 @@ def resolve_config(profile: str | Path | InferenceConfig | None = None, *,
         data.setdefault("model",DEFAULT_DRAFT_MODEL)
         if data.get("backend","api") == "vllm":
             data.setdefault("tokenizer_revision",data.get("model_revision"))
-            effort = "xhigh" if str(data["model"]).startswith("Qwen/Qwen4-") else "medium"
+            effort = "medium" if local_thinking(str(data["model"]))[0] == "qwen3" else "xhigh"
             data.setdefault("reasoning_effort", effort if data.get("enable_thinking", True) else None)
         else:
             data.setdefault("reasoning_effort",DEFAULT_REASONING_EFFORT)

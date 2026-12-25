@@ -214,7 +214,7 @@ preplay, and ordinary Isar step budgets are configured separately.
 
 Proof completion is off by default. Add `--proof-completion` to the DSP
 runner, context workflow, sampled evaluator or standalone Prove to use
-[local Qwen4 xhigh](../../../../../vllm/README.md#local-qwen4-proof-completion).
+[local Muse Glimmer 1.5 30B](../../../../../vllm/README.md#local-muse-glimmer-proof-completion).
 Set `--completion-llm-config PATH` to select a different profile, or
 `--completion-llm-config sketch` to share the Sketch model in a joint run.
 Standalone Prove accepts `--llm-config PATH` as an alias. The

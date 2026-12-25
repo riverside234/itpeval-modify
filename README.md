@@ -90,8 +90,8 @@ The two root requirements files are:
 
 - `requirements.txt`: main Python 3.10 environment; installs the project and
   its dependencies from `pyproject.toml`.
-- `requirements-vllm.txt`: isolated Python 3.12 Linux/CUDA server; includes
-  vLLM, Transformers, and Hugging Face Hub.
+- `requirements-vllm.txt`: isolated Python 3.12 Linux/CUDA 13 server; includes
+  vLLM, PyTorch, Transformers, Hugging Face Hub, and the packages for 8-bit weights.
 
 On the lab machine, use separate main and server conda environments:
 
@@ -110,7 +110,8 @@ python -m pip install -r requirements-vllm.txt
 python -m pip check
 ```
 
-Start `vllm/launch_qwen.sh` after `conda activate vllm`; the launcher uses
+After `conda activate vllm`, start `vllm/launch_muse_glimmer.sh` for the default
+prover or `vllm/launch_qwen.sh` for the Qwen models. The launchers use
 `$CONDA_PREFIX/bin/python`. The existing server environment may be outside
 the repository. Run the main pipeline from its own environment in another
 terminal. If the server environment does not exist yet, create it with
@@ -169,6 +170,7 @@ retaining the same prompt and record contracts.
 | GPT API | [API profile](eval/configs/inference/api.example.json), or the default settings | Pipeline Python environment and API credentials |
 | Claude API | [Claude profile](eval/configs/inference/claude_sonnet_5_5.example.json) | The same environment with `ANTHROPIC_API_KEY` in `eval/.env` |
 | Qwen via vLLM | [Qwen profile](eval/configs/inference/qwen_vllm.example.json) | Isolated server environment, pinned checkpoint, and runtime manifest |
+| Muse Glimmer via vLLM | [Prover profile](eval/configs/inference/muse_glimmer_completion.example.json) | The same server environment on four GPUs. The default prover of `--proof-completion` |
 
 Select a profile with `--llm-config` on a standalone generator, or
 `--sketch-llm-config` on a saved-Draft runner. The local profile is configured for

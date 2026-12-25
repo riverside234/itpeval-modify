@@ -18,7 +18,7 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import (
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.extract_hol_light import extract_records as extract_babel
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import replace_file, write_json
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.completion_config import (
-    DEFAULT_PROFILE, add_completion_arguments, resolve_completion,
+    add_completion_arguments, prover_name, resolve_completion,
 )
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure, already_loaded
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.parallel import (
@@ -215,11 +215,7 @@ def run(args):
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
     if use_completion and args.completion_llm_config != "sketch":
-        chosen = args.completion_llm_config
-        name = "qwen4-xhigh"
-        if chosen and repo_path(chosen) != repo_path(DEFAULT_PROFILE):
-            name = fingerprint(json.loads(repo_path(chosen).read_text(encoding="utf-8")))[:10]
-        proof_output = output / f"proof-completion-{name}"
+        proof_output = output / f"proof-completion-{prover_name(args.completion_llm_config)}"
     suffix = "-inspection" if args.inspect_only else ("-staged" if args.staged else "")
     if use_completion:
         suffix += "-" + proof_output.name

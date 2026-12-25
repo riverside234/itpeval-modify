@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -224,6 +225,27 @@ class ClientTests(unittest.TestCase):
             self.assertEqual("SYSTEM",request["messages"][0]["content"])
             self.assertNotIn("HIDDEN_REASONING_MARKER",json.dumps(result.metadata))
 
+    def test_muse_glimmer_gets_only_the_thinking_level_that_its_template_knows(self):
+        with fake_vllm(self.path) as state:
+            name = "GuilhermeCBR/Muse-Glimmer-1.5-30B-W8"
+            state["model"] = state["manifest"]["model"] = name
+            profile = {**state["profile"],"model":name}
+            del profile["reasoning_effort"]
+            state["profile_path"].write_text(json.dumps(profile),encoding="utf-8")
+            state["manifest_path"].write_text(json.dumps(state["manifest"]),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"muse_glimmer reasoning parser"):
+                resolve_config(state["profile_path"])
+            state["manifest"]["settings"]["reasoning_parser"] = "muse_glimmer"
+            state["manifest_path"].write_text(json.dumps(state["manifest"]),encoding="utf-8")
+            config = resolve_config(state["profile_path"])
+            generate_text(system_prompt="s",user_prompt="u",config=config)
+            self.assertEqual([{"reasoning_effort":"xhigh"}]*2,
+                             [payload["chat_template_kwargs"] for _,payload in state["calls"]])
+            self.assertEqual("high",resolve_config(config,reasoning_effort="high",dry_run=True).reasoning_effort)
+            for options in ({"reasoning_effort":"minimal"},{"enable_thinking":False,"reasoning_effort":None}):
+                with self.subTest(options=options),self.assertRaises(ValueError):
+                    replace(config,**options)
+
     def test_vllm_rejects_truncated_unfinished_or_empty_outputs(self):
         cases = [("length","partial"),("stop","<think>unfinished"),("stop",""),
                  ("stop","</think>unmatched"),("stop","<think>thought only</think>")]
@@ -286,7 +308,6 @@ class ClientTests(unittest.TestCase):
         self.assertEqual("high",resolve_config("eval/configs/inference/api.example.json",reasoning_effort="high",dry_run=True).reasoning_effort)
         for options in ({"reasoning_effort":"high"},{"max_output_tokens":0},{"temperature":float("nan")}):
             with self.subTest(options=options),self.assertRaises(ValueError):
-                from dataclasses import replace
                 replace(qwen,**options)
         path = self.path/"bad.json"
         path.write_text('{"api_key":"MUST_NOT_STORE_A_KEY"}',encoding="utf-8")

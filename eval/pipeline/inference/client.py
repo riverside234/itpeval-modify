@@ -121,7 +121,7 @@ def server_preflight(config: InferenceConfig, *, deadline: float | None = None) 
     if config.backend != "vllm":
         raise ValueError("server_preflight requires vllm")
     if config.server_info is None:
-        raise InferenceError("missing server manifest; start vllm/launch_qwen.sh first")
+        raise InferenceError("missing server manifest; start the vLLM server first (see vllm/README.md)")
     budget = {} if deadline is None else {"deadline": deadline}
     models = _request(config,config.base_url.rstrip("/")+"/models", **budget).get("data",[])
     matching = [model for model in models if model.get("id") == config.model]

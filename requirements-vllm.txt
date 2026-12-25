@@ -1,11 +1,20 @@
 # Isolated vLLM server environment: Python 3.12, Linux, supported CUDA GPU.
 # Run from the repository root after: conda activate vllm
 # python -m pip install -r requirements-vllm.txt
+# vllm download-kernels
 #
 # Direct dependency pins; not a complete transitive or GPU-validated lock.
-# Keep these versions aligned with vllm/server.example.json.
-# vLLM selects its compatible PyTorch/CUDA dependencies; do not install
-# these server packages into the main Python 3.10 ITPEval environment.
-vllm==0.32.0
-transformers==5.19.0
-huggingface-hub==2.3.0
+# Keep these versions aligned with expected_versions in vllm/server*.example.json.
+# Do not install these server packages into the main Python 3.10 ITPEval environment.
+
+# vLLM 0.36.0 is built for CUDA 13.2 and needs an NVIDIA driver for CUDA 13 (580 or later, see nvidia-smi).
+# PyPI offers PyTorch 2.14.0 for CUDA 13.0 only. The matching build comes from PyTorch's own index.
+--extra-index-url https://download.pytorch.org/whl/cu132
+vllm==0.36.0
+torch==2.14.0+cu132
+transformers==5.27.0
+huggingface-hub==2.6.0
+
+# The 8-bit weights of the default prover, Muse Glimmer 1.5 30B W8
+compressed-tensors==0.20.1
+humming-kernels[cu13]==0.1.20

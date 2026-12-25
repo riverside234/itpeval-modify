@@ -1,20 +1,38 @@
 """Independent inference profile for all proof-completion stages."""
 
+import json
+
 from eval.pipeline.proof_transfer.llm import resolve_model_config
 
+from ..common import fingerprint, repo_path
 from .proof_completion import ProofCompletion
 
-DEFAULT_PROFILE = "eval/configs/inference/qwen4_completion.example.json"
+# The local provers and the names of their result folders. The first one is the default.
+PROVERS = {
+    "muse-glimmer-xhigh": "eval/configs/inference/muse_glimmer_completion.example.json",
+    "qwen4-xhigh": "eval/configs/inference/qwen4_completion.example.json",
+}
+DEFAULT_PROFILE = PROVERS["muse-glimmer-xhigh"]
+
+
+def prover_name(profile=None):
+    """Name the result folder of a completion profile. Profiles of the user get a digest of their content."""
+    path = repo_path(profile or DEFAULT_PROFILE)
+    for name, known in PROVERS.items():
+        if repo_path(known) == path:
+            return name
+    return fingerprint(json.loads(path.read_text(encoding="utf-8")))[:10]
 
 
 def add_completion_arguments(parser, *, standalone=False):
     parser.add_argument("--proof-completion", action="store_true",
-                        help="Let a model go on after a timeout or a rejected Sketch step (default: local Qwen4 xhigh)")
+                        help="Let a model go on after a timeout or a rejected Sketch step "
+                             "(default: local Muse Glimmer 1.5 30B xhigh)")
     flags = ["--completion-llm-config"]
     if standalone:
         flags.append("--llm-config")
     parser.add_argument(*flags, metavar="PROFILE",
-                        help="Completion JSON profile (default: local Qwen4 xhigh)" +
+                        help=f"Completion JSON profile (default: {DEFAULT_PROFILE})" +
                         ("" if standalone else " or 'sketch' to reuse the Sketch model"))
     parser.add_argument("--completion-concurrency", type=int, help="Maximum simultaneous completion requests")
 

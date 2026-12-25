@@ -1,0 +1,22 @@
+{
+  "model": "GuilhermeCBR/Muse-Glimmer-1.5-30B-W8",
+  "revision": "6f8b49323c44c48884669546fb8bc682d17a8aac",
+  "model_dir": "vllm/models/Muse-Glimmer-1.5-30B-W8",
+  "host": "127.0.0.1",
+  "port": 30004,
+  "cuda_visible_devices": "0,1,2,3",
+  "gpu_memory_limit_gb": 32,
+  "tensor_parallel_size": 2,
+  "pipeline_parallel_size": 2,
+  "dtype": "bfloat16",
+  "quantization": null,
+  "max_model_len": 98304,
+  "max_num_seqs": 16,
+  "manifest": "vllm/logs/muse_glimmer/server_manifest.json",
+  "log": "vllm/logs/muse_glimmer/server.log",
+  "expected_versions": {
+    "vllm": "0.36.0",
+    "transformers": "5.27.0",
+    "huggingface-hub": "2.6.0"
+  }
+}

@@ -1,47 +1,135 @@
-# Qwen inference for ITPEval
+# Local models for ITPEval
 
-## Local Qwen4 proof completion
+| Model | Use | Server config | Port |
+|---|---|---|---|
+| Muse Glimmer 1.5 30B, 8 bits | Default prover of `--proof-completion` | `server.muse_glimmer.example.json` | 30004 |
+| Qwen4-35B-A3B | Other prover | `server.qwen4.example.json` | 30003 |
+| Qwen3.8-27B | Draft and Sketch | `server.example.json` | 30002 |
 
-The sampled runner sends Sketch requests to its usual profile. With
-`--proof-completion`, Local, Feedback Repair and Full use the pinned
-[Qwen4-35B-A3B checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8)
-with [xhigh reasoning](https://huggingface.co/Qwen/Qwen4-35B-A3B#thinking-control).
-The client retains only the final message content and usage statistics.
+All three run in the same Python 3.12 environment with `requirements-vllm.txt`.
 
-Use a separate Python 3.12 environment for Qwen4. The older
-`requirements-vllm.txt` pins 0.32.0 for Qwen3.8. For Qwen4 use a compatible
-0.36.0 or newer build with the `qwen4` reasoning parser. The
-[official recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) describes the
-supported hardware and [vLLM installation instructions](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/)
-cover current CUDA wheels. The example assumes one high-memory GPU and
-BF16. Plan for GPU memory for weights and KV cache, plus host RAM for the
-N-gram table. Adjust the GPU allocation and sequence limit to your hardware.
+## Local Muse Glimmer proof completion
 
-Run the setup once on the Linux GPU host.
+With `--proof-completion`, the runners use this model unless
+`--completion-llm-config` names another profile. The checkpoint is
+[Muse-Glimmer-1.5-30B-W8](https://huggingface.co/GuilhermeCBR/Muse-Glimmer-1.5-30B-W8/tree/6f8b49323c44c48884669546fb8bc682d17a8aac),
+an 8-bit version of Meta's model made by a member of the community. Its model
+card reports the same GSM8K accuracy as the 16-bit original and the same most
+likely next token in 99% of cases. The prover thinks at the level `xhigh`.
+
+### Set up the server once
 
 ~~~bash
 cd /data/not_backed_up/yxu209/itpeval-modify
 source vllm/env_vars.sh
-conda create -n vllm-qwen4 python=3.12 -y
-conda activate vllm-qwen4
-python -m pip install uv
-uv pip install --python "$CONDA_PREFIX/bin/python" -U vllm \
-  --torch-backend=auto --extra-index-url https://wheels.vllm.ai/nightly
+nvidia-smi
+conda activate vllm
+python -m pip install -r requirements-vllm.txt
 python -m pip check
-python -m pip show vllm
-python vllm/download_model.py --config vllm/server.qwen4.example.json
+vllm download-kernels
+python vllm/download_model.py --config vllm/server.muse_glimmer.example.json
 ~~~
 
-Start the server in one terminal. The Qwen4 launch uses
-`--trust-remote-code` for the tokenizer from the pinned model snapshot.
-Review that code before running it on the lab machine. Exact package
-versions and GPU settings are recorded under `vllm/logs/qwen4/`.
+- `nvidia-smi` must show CUDA version 13 or later (driver 580 or later), because
+  vLLM 0.36.0 is built for CUDA 13.2. With an older driver, NVIDIA's
+  [cuda-compat package](https://docs.vllm.ai/en/latest/usage/troubleshooting/) can help on an H100.
+- The requirements replace vLLM 0.32.0 in the environment. To keep the old one,
+  install them into a new Python 3.12 environment instead.
+- `vllm download-kernels` fetches compiled kernels. Without them the first start
+  compiles them, which takes several minutes.
+- The model download takes 29.4 GiB.
+
+### Start and check the server
 
 ~~~bash
 cd /data/not_backed_up/yxu209/itpeval-modify
-conda activate vllm-qwen4
+conda activate vllm
+bash vllm/launch_muse_glimmer.sh --preflight
+bash vllm/launch_muse_glimmer.sh
+~~~
+
+The first launch command only shows the memory plan. The second one starts the
+server and writes `vllm/logs/muse_glimmer/server.log`. When the log says that the
+server is ready, check it from the main environment on the same machine.
+
+~~~bash
+conda activate itpeval
+python vllm/check_server.py --smoke \
+  --llm-config eval/configs/inference/muse_glimmer_completion.example.json
+~~~
+
+Then run the [sampled evaluation](../eval/sampled_evaluation/README.md#llm-proof-completion)
+with `--proof-completion`.
+
+### GPU memory
+
+The server uses four GPUs and at most 32 GB on each. Change
+`gpu_memory_limit_gb` in the server config, or give a limit for one launch.
+
+~~~bash
+bash vllm/launch_muse_glimmer.sh --gpu-memory-limit-gb 35
+bash vllm/launch_muse_glimmer.sh --gpu-memory-limit-gb 35 30 30 35
+~~~
+
+One number counts for every GPU. Four numbers set one limit for each, in the
+order of `nvidia-smi`. A GB is 10<sup>9</sup> bytes, so 32 GB are about 30,500 MiB there.
+
+| Limit per GPU | Weights | KV cache | Room for requests of 98,304 tokens |
+|---:|---:|---:|---:|
+| 25 GB | 8.1 GB | 10.9 GB | 17 |
+| 30 GB | 8.1 GB | 15.9 GB | 24 |
+| 32 GB | 8.1 GB | 17.9 GB | 28 |
+| 35 GB | 8.1 GB | 20.9 GB | 32 |
+
+The server answers up to 16 requests at once (`max_num_seqs`), so 25 GB are
+enough. More memory helps only if you raise `max_num_seqs` too.
+
+The launcher plans the memory at every start:
+
+- It reads the free memory of each GPU. A GPU may use its limit, or all but 1 GB
+  of its free memory if that is less.
+- Every GPU holds about a quarter of the weights and of the KV cache. The 52 layers
+  form two pipeline stages of 26 layers, and two GPUs share each stage. vLLM
+  stores the KV cache of a layer on the GPUs that run the layer. It cannot put
+  the weights on one GPU and the KV cache on the others.
+- If another program leaves too little memory on a GPU, layers move to the other
+  pair of GPUs. The launch stops with a message if the model does not fit.
+- PyTorch gets a hard limit in each worker, 2 GB below the limit of the GPU.
+  CUDA and NCCL need these 2 GB outside PyTorch.
+- Another 4 GB stay free for computations. The KV cache gets the rest.
+
+The author of the checkpoint tested this split into two stages with two GPUs each.
+With `tensor_parallel_size` 4 and without `pipeline_parallel_size`, all four GPUs
+work on every layer. This may answer faster on GPUs with NVLink, but it is not
+tested with this checkpoint.
+
+vLLM 0.36.0 cannot load the 8-bit embedding of the checkpoint yet.
+`vllm/worker/itpeval_worker.py` adds this at the start of each worker, in the
+same way as [the development version of vLLM](https://github.com/vllm-project/vllm/pull/75696).
+
+## Local Qwen4 proof completion
+
+To use the pinned
+[Qwen4-35B-A3B checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8)
+as the prover, add
+`--completion-llm-config eval/configs/inference/qwen4_completion.example.json`
+to the run. It uses [xhigh reasoning](https://huggingface.co/Qwen/Qwen4-35B-A3B#thinking-control).
+
+The [official recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) describes the
+supported hardware. The example assumes one high-memory GPU and BF16. Plan for
+GPU memory for weights and KV cache, plus host RAM for the N-gram table. Adjust
+the GPU allocation and sequence limit to your hardware.
+
+~~~bash
+cd /data/not_backed_up/yxu209/itpeval-modify
+conda activate vllm
+python vllm/download_model.py --config vllm/server.qwen4.example.json
 bash vllm/launch_qwen.sh --config vllm/server.qwen4.example.json
 ~~~
+
+The Qwen4 launch uses `--trust-remote-code` for the tokenizer from the pinned
+model snapshot. Review that code before running it on the lab machine. Exact
+package versions and GPU settings are recorded under `vllm/logs/qwen4/`.
 
 In the main environment on the same host, check the server once ready.
 
@@ -52,13 +140,10 @@ python vllm/check_server.py --smoke \
   --llm-config eval/configs/inference/qwen4_completion.example.json
 ~~~
 
-The server listens on `127.0.0.1:30003` and writes `vllm/logs/qwen4/server.log`.
-The default total context is 98,304 tokens with 32,768 reserved for
-generation. The client validates the server manifest and checks the token
-budget before generation. Use a matching server and inference profile when
-changing the alias, port, manifest, or checkpoint. See the
-[sampled evaluator](../eval/sampled_evaluation/README.md#llm-proof-completion)
-for the paired experiment.
+Both prover servers reserve 32,768 of 98,304 tokens for generation. The client
+keeps only the final answer and usage statistics. It validates the server manifest
+and checks the token budget before generation. Use a matching server and
+inference profile when changing the alias, port, manifest, or checkpoint.
 
 ## Qwen3.8 Draft and Sketch server
 
@@ -92,13 +177,13 @@ The root `requirements-vllm.txt` contains the server dependency pins.
 Use the root `requirements.txt` in the separate Python 3.10 main environment;
 it installs the local project and its dependencies from `pyproject.toml`.
 
-The dependency inputs are pinned to vLLM 0.32.0, Transformers 5.19.0, and
-huggingface-hub 2.3.0. Transformers 5.19.0 satisfies the selected vLLM release's
-published `>=5.16.1,<5.20.0` constraint. These are direct dependency pins,
+The dependency inputs are pinned to vLLM 0.36.0, Transformers 5.27.0, and
+huggingface-hub 2.6.0, the versions that vLLM tested its release with. The file
+also pins the packages for 8-bit weights and takes PyTorch for CUDA 13.2 from
+PyTorch's own index. These are direct dependency pins,
 not a complete transitive or GPU-validated lock. The launcher records the
 installed packages in `vllm/logs/server_packages.txt`.
-[Published vLLM dependencies](https://pypi.org/pypi/vllm/0.32.0/json),
-[Transformers dependencies](https://pypi.org/pypi/transformers/5.19.0/json).
+[Published vLLM dependencies](https://pypi.org/pypi/vllm/0.36.0/json).
 
 Inspect `vllm/server.example.json` before downloading. Its initial settings
 are BF16, one GPU, concurrency 1, and a 65,536-token total context. Choose GPU
