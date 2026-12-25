@@ -136,7 +136,7 @@ python -m eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.generate_dra
 
 Remove `--dry-run` to generate the draft. For API inference, set `OPENAI_API_KEY`
 in the shell environment or the ignored `eval/.env` file. The default configuration
-uses gpt-6.1-terra with high reasoning effort for Draft and Sketch.
+uses gpt-6.1-terra with medium reasoning effort for Draft and Sketch.
 
 After generating the draft and provisioning Isabelle2024, run complete-proof
 generation and verification:

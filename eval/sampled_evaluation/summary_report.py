@@ -5,9 +5,10 @@ from statistics import median
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import repo_path
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import write_bytes
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import REJECTED_STEP
 
 from .direct_translation import ARM as ITPEVAL_ARM
-from .failure_report import category_of, target_label
+from .failure_report import ANSWERS, answer_name, category_of, target_label
 
 USAGE_HEADER = ["| Stage | Attempts | Input tokens | Input from cache | Output tokens | Usage reported |",
                 "|---|---:|---:|---:|---:|---:|"]
@@ -37,18 +38,20 @@ def _medians(*stages):
     return ["", "Median per target for new work — " + ", ".join(timings) + "."] if timings else []
 
 
-def _cost(outcomes, summary, llm, concurrency):
+def _cost(outcomes, summary, llm, concurrency, arm):
     all_drafts = [r["draft"] for r in outcomes if "draft" in r]
     drafts = [draft for draft in all_drafts if draft["requested"]]
     sketches = [r for r in outcomes if r["sketch_requested"]]
     checks = [r for r in outcomes if not r.get("proof_reused_from") and r.get("sketch_sha256")]
     attempts = [a for row in checks for a in row.get("proof_completion", {}).get("attempts", ())]
+    answer = answer_name(arm)
+    answers, results = (f"{answer.lower()}s", "Isabelle results") if arm in ANSWERS else ("Sketches", "proof results")
     reuse = summary.get("reuse", {})
     reused_drafts = f"{len(all_drafts) - len(drafts)} Drafts, " if all_drafts else ""
     lines = ["## Work this invocation", "",
-             f"- Reused {reuse.get('contexts', 0)} contexts, {reused_drafts}{reuse.get('sketches', 0)} Sketches "
-             f"and {reuse.get('proofs', 0)} proof results. Checked {len(checks)} Sketches.",
-             f"- {'Draft and Sketch' if all_drafts else 'Sketch'} model `{llm.model}` "
+             f"- Reused {reuse.get('contexts', 0)} contexts, {reused_drafts}{reuse.get('sketches', 0)} {answers} "
+             f"and {reuse.get('proofs', 0)} {results}. Checked {len(checks)} {answers}.",
+             f"- {'Draft and Sketch' if all_drafts else answer} model `{llm.model}` "
              f"({llm.backend}, {llm.reasoning_effort}, concurrency {concurrency})"]
     profile = summary.get("completion_profile")
     if profile:
@@ -58,11 +61,11 @@ def _cost(outcomes, summary, llm, concurrency):
     lines += ["", *USAGE_HEADER]
     if all_drafts:
         lines.append(_usage("Draft", [draft["usage"] for draft in drafts]))
-    lines.append(_usage("Sketch", sketches))
+    lines.append(_usage(answer, sketches))
     if profile:
         lines.append(_usage("Completion", [(a.get("response") or {}).get("usage") or {} for a in attempts]))
-    return lines + _medians(("Draft", drafts, "seconds"), ("Sketch", sketches, "sketch_s"),
-                            ("verification including completion", checks, "verify_s"))
+    check = "Isabelle check" if arm in ANSWERS else "verification including completion"
+    return lines + _medians(("Draft", drafts, "seconds"), (answer, sketches, "sketch_s"), (check, checks, "verify_s"))
 
 
 def _translation_cost(outcomes, summary, llm, concurrency):
@@ -125,9 +128,17 @@ def _completion(summary, outcomes):
              f"- Feedback Repair {repair} · {summary['completion_timeout_s']} s per Sketch",
              f"- Verified by native search **{summary['verified'] - rescued}/{total}** before completion"]
     if info["attempted"]:
-        lines.append(f"- LLM completion verified **{rescued}/{info['attempted']}** attempted timeouts")
-        for trigger, counts in sorted(info["by_trigger"].items()):
-            lines.append(f"  - `{trigger}` recovered {counts['verified']}/{counts['attempted']}")
+        # A Sketch counts once, by what stopped it first.
+        rejected = info["by_trigger"].get(REJECTED_STEP)
+        timeouts = {trigger: counts for trigger, counts in sorted(info["by_trigger"].items()) if trigger != REJECTED_STEP}
+        if timeouts:
+            verified, attempted = (sum(counts[name] for counts in timeouts.values()) for name in ("verified", "attempted"))
+            lines.append(f"- LLM completion verified **{verified}/{attempted}** Sketches that stopped at a timeout")
+            for trigger, counts in timeouts.items():
+                lines.append(f"  - `{trigger}` recovered {counts['verified']}/{counts['attempted']}")
+        if rejected:
+            lines.append(f"- LLM completion verified **{rejected['verified']}/{rejected['attempted']}** Sketches that "
+                         "stopped at a rejected step")
     else:
         lines.append("- No target required proof completion.")
     repairs = info["feedback_repair"]
@@ -135,13 +146,15 @@ def _completion(summary, outcomes):
         lines.append(f"- Feedback Repair closed **{repairs['closed']}/{repairs['attempted']}** local obligations")
     attempts = [a for row in outcomes for a in row.get("proof_completion", {}).get("attempts", ())]
     if attempts:
-        lines += ["", "| Method | Attempts | Advanced to next gap | Closed theorem | Failed |",
-                  "|---|---:|---:|---:|---:|"]
-        for scope, title in (("local", "Local"), ("feedback_repair", "Feedback Repair"), ("full", "Full")):
-            counts = Counter(a["status"] for a in attempts if a["scope"] == scope)
-            if counts:
-                lines.append(f"| {title} | {sum(counts.values())} | {counts['local_closed']} | "
-                             f"{counts['verified']} | {counts['failed']} |")
+        lines += ["", "| Attempts after | Method | Attempts | Advanced to a later step | Closed theorem | Failed |",
+                  "|---|---|---:|---:|---:|---:|"]
+        for cause, rejected in (("Timeout", False), ("Rejected step", True)):
+            for scope, title in (("local", "Local"), ("feedback_repair", "Feedback Repair"), ("full", "Full")):
+                counts = Counter(a["status"] for a in attempts
+                                 if a["scope"] == scope and (a.get("trigger") == REJECTED_STEP) == rejected)
+                if counts:
+                    lines.append(f"| {cause} | {title} | {sum(counts.values())} | {counts['local_closed']} | "
+                                 f"{counts['verified']} | {counts['failed']} |")
     paired = [row for row in outcomes if "baseline_verified" in row]
     if paired:
         n = len(paired)
@@ -159,6 +172,22 @@ def _completion(summary, outcomes):
     return lines
 
 
+def _work(row):
+    """Whether the answer and its Isabelle check are new, reused or missing."""
+    return ("reused" if row.get("sketch_reused_from") else "new" if row.get("sketch_requested") else "—",
+            "reused" if row.get("proof_reused_from") else "new" if row.get("sketch_sha256") else "—")
+
+
+def _finished_targets(outcomes, answer):
+    lines = ["<details>", "<summary>Theorem results</summary>", "",
+             f"| Theorem | Outcome | {answer} | Isabelle check |", "|---|---|---|---|"]
+    for row in outcomes:
+        label = target_label(row["target"], {}).replace("|", "\\|")
+        result = "Pass" if row["verified"] else f"Fail (`{category_of(row)}`)"
+        lines.append(" | ".join((f"| {label}", result, *_work(row))) + " |")
+    return [*lines, "", "</details>"]
+
+
 def _targets(outcomes):
     lines = ["<details>", "<summary>Theorem results</summary>", "",
              "| Theorem | Baseline | Final outcome | Sketch | Verification |", "|---|---|---|---|---|"]
@@ -166,22 +195,24 @@ def _targets(outcomes):
         label = target_label(row["target"], {}).replace("|", "\\|")
         baseline = {True: "Pass", False: "Fail"}.get(row.get("baseline_verified"), "—")
         if row["verified"]:
-            attempts = row.get("proof_completion", {}).get("attempts") or []
+            completion = row.get("proof_completion", {})
+            attempts = completion.get("attempts") or []
             winner = attempts[-1]["scope"].replace("_", " ") if attempts else "native"
+            if completion.get("trigger") == REJECTED_STEP:
+                winner += " after a rejected step"
             result = f"Pass ({winner})"
         else:
             result = f"Fail (`{category_of(row)}`)"
-        sketch = "reused" if row.get("sketch_reused_from") else "new" if row.get("sketch_requested") else "—"
-        proof = "reused" if row.get("proof_reused_from") else "new" if row.get("sketch_sha256") else "—"
-        lines.append(f"| {label} | {baseline} | {result} | {sketch} | {proof} |")
+        lines.append(" | ".join((f"| {label}", baseline, result, *_work(row))) + " |")
     return [*lines, "", "</details>"]
 
 
 def write_report(path, *, sample, sample_id, arm, output, duration, summary=None, outcomes=(), llm=None,
                  workers, concurrency, error=None):
-    count, direct = sample["count"], arm == ITPEVAL_ARM
-    mode = "inspection" if summary and summary["inspect_only"] else "direct translation" if direct else (
-        "proof completion" if summary and "proof_completion" in summary else "native search")
+    count, direct, finished = sample["count"], arm == ITPEVAL_ARM, arm in ANSWERS
+    mode = ("inspection" if summary and summary["inspect_only"] else "direct translation" if direct
+            else "no search" if finished
+            else "proof completion" if summary and "proof_completion" in summary else "native search")
     model = [f"Model **{llm.model}** · Thinking level **{llm.reasoning_effort or 'off'}**", ""] if llm else []
     # Reports with the same sample id cover the same theorems in the same order.
     lines = [f"# {sample['dataset']} · {arm} · {mode}", "", *model,
@@ -206,12 +237,16 @@ def write_report(path, *, sample, sample_id, arm, output, duration, summary=None
         verified = sum(row["verified"] for row in outcomes)
         lines.append(f"{'Accepted by Isabelle' if direct else 'Verified'} **{verified}/{count} ({verified / count:.1%})** · "
                      f"Failed **{count - verified}**"
-                     + ("" if direct else f" · Blocked before Sketch **{summary['blocked_targets']}**"))
+                     + ("" if direct else f" · Blocked before {'the request' if finished else 'Sketch'} "
+                                          f"**{summary['blocked_targets']}**"))
         passed = sum(map(all, files.values()))
         lines += ["", f"Files passed **{passed}/{len(files)} ({passed / len(files):.1%})** · "
                   "A file passes only if all theorems sampled from it pass."]
         if direct:
             lines += _translation_result(outcomes)
+        elif finished:
+            lines += ["", "Isabelle runs each proof as it stands, in the original context and against the reference "
+                      "statement. A pass proves the reference theorem."]
         elif "proof_completion" in summary:
             lines += ["", *_completion(summary, outcomes)]
         failures = Counter(category_of(row) for row in outcomes if not row["verified"])
@@ -223,7 +258,7 @@ def write_report(path, *, sample, sample_id, arm, output, duration, summary=None
         lines += ["", *_translation_cost(outcomes, summary, llm, concurrency), "", *_files(files),
                   "", *_translation_targets(outcomes)]
     elif summary and not summary["inspect_only"]:
-        lines += ["", *_cost(outcomes, summary, llm, concurrency),
+        lines += ["", *_cost(outcomes, summary, llm, concurrency, arm),
                   "", f"- Schedule **{summary['schedule']}** with a shared limit of {workers} workers",
                   f"- Isabelle context worker limit {summary['context_parallelism']['workers']}"]
         if "proof_parallelism" in summary:
@@ -233,10 +268,13 @@ def write_report(path, *, sample, sample_id, arm, output, duration, summary=None
             lines.append("- Draft prompt " + ", ".join(f"`{v}`" for v in versions))
         versions = sorted({r["sketch_prompt_version"] for r in outcomes if r.get("sketch_prompt_version")})
         if versions:
-            lines.append("- Sketch prompt " + ", ".join(f"`{v}`" for v in versions))
+            lines.append(f"- {answer_name(arm)} prompt " + ", ".join(f"`{v}`" for v in versions))
         if summary.get("completion_profile"):
             lines.append(f"- Completion prompt `{summary['completion_profile']['prompt_version']}`")
-        lines.append(f"- Source helper proofs {summary['source_helpers']} across {summary['targets_with_source_helpers']} targets")
-        lines += ["", *_files(files), "", *_targets(outcomes)]
+        if "source_helpers" in summary:
+            lines.append(f"- Source helper proofs {summary['source_helpers']} across "
+                         f"{summary['targets_with_source_helpers']} targets")
+        targets = _finished_targets(outcomes, answer_name(arm)) if finished else _targets(outcomes)
+        lines += ["", *_files(files), "", *targets]
     lines += ["", f"Run artifacts under `{output.relative_to(repo_path('.')).as_posix()}`."]
     write_bytes(path, ("\n".join(lines) + "\n").encode("utf-8"))

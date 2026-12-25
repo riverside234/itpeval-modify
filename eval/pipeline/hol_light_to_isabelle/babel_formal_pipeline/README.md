@@ -51,7 +51,7 @@ does not establish semantic equivalence; the original alignment flags remain
 in every record.
 
 Draft and Sketch generation use the existing configured API client, default model
-gpt-6.1-terra, and high reasoning effort. Only visible content is stored; final records omit prompt
+gpt-6.1-terra, and medium reasoning effort. Only visible content is stored; final records omit prompt
 text and thinking. Prompt previews print prompts only in dry-run mode.
 
 On extraction, [`--isabelle-reference-proofs`](../README.md#include-isabelle-helper-proofs-in-the-model-context)

@@ -57,12 +57,12 @@ def validate_sketch_concurrency(concurrency, config):
         raise ValueError("parallel Sketch generation requires an OpenAI API profile")
 
 
-def _store_response(result, response):
+def _store_response(result, response, read_answer=None):
     result["sketch_response"] = getattr(response, "metadata", {})
     # Retain final text and usage even if the guard refuses the Sketch.
     result["sketch_response_content"] = visible_text(response)
     body = normalize_visible_content(result["sketch_response_content"])
-    result["isabelle_sketch"] = normalize_proof(body, allow_hammer=True)
+    result["isabelle_sketch"] = normalize_proof(read_answer(body) if read_answer else body, allow_hammer=True)
     result["sketch_error"], result["failure_category"] = None, None
 
 
@@ -89,7 +89,7 @@ def _sketch_attempt(result, continue_on_error):
 
 
 async def _generate_async(jobs, config, concurrency, finish, continue_on_error, *,
-                          worker_limit, on_sketch_ready):
+                          worker_limit, on_sketch_ready, read_answer=None):
     sketch_slots = asyncio.Semaphore(concurrency)
     async with AsyncExitStack() as resources:
         generate = None
@@ -99,7 +99,7 @@ async def _generate_async(jobs, config, concurrency, finish, continue_on_error, 
                 async with sketch_slots:
                     with _sketch_attempt(result, continue_on_error):
                         response = await generate(system_prompt=prompt.system_prompt, user_prompt=prompt.user_prompt)
-                        _store_response(result, response)
+                        _store_response(result, response, read_answer)
                     finish(result)
             if on_sketch_ready is not None:
                 await on_sketch_ready(result)
@@ -139,8 +139,11 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
                       default_output: str = DEFAULT_OUTPUT, sketch_source: str = "draft",
                       results_dir: str = RESULTS_DIR, concurrency: int = 1,
                       worker_limit: int | None = None, on_sketch_ready=None,
-                      keep_rejections: bool = False) -> int:
-    """Generate sketches and optionally await a consumer after each saved sample."""
+                      keep_rejections: bool = False, read_answer=None) -> int:
+    """Generate sketches and optionally await a consumer after each saved sample.
+
+    `read_answer` takes the Sketch out of an answer that is more than the Sketch itself.
+    """
     if samples < 1:
         raise ValueError("samples must be positive")
     records = load_inputs(input_path, mode=sketch_source, topic=topic, target_key=target_key, limit=limit)
@@ -158,8 +161,7 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
         raise ValueError("no matching Sketch inputs")
     config = resolve_model_config(
         llm_config, model=model, reasoning_effort=reasoning_effort,
-        max_output_tokens=max_output_tokens, default_effort="high",
-        dry_run=dry_run)
+        max_output_tokens=max_output_tokens, dry_run=dry_run)
     validate_sketch_concurrency(concurrency, config)
     if worker_limit is None:
         worker_limit = concurrency
@@ -254,11 +256,12 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
             with _sketch_attempt(result, continue_on_error):
                 response = call_draft_model(system_prompt=prompt.system_prompt, user_prompt=prompt.user_prompt,
                                             config=config)
-                _store_response(result, response)
+                _store_response(result, response, read_answer)
             finish(result)
     else:
         asyncio.run(_generate_async(jobs, config, concurrency, finish, continue_on_error,
-                                    worker_limit=worker_limit, on_sketch_ready=on_sketch_ready))
+                                    worker_limit=worker_limit, on_sketch_ready=on_sketch_ready,
+                                    read_answer=read_answer))
     return written
 
 
@@ -296,7 +299,7 @@ def main(*, legacy: bool = False, default_input: str = DEFAULT_INPUT,
     args.input = args.input or args.records or args.drafts or default_input
     chosen_config = resolve_model_config(
         args.llm_config, model=args.model, reasoning_effort=args.reasoning_effort,
-        max_output_tokens=args.max_output_tokens, default_effort="high", dry_run=args.dry_run)
+        max_output_tokens=args.max_output_tokens, dry_run=args.dry_run)
     generate_sketches(input_path=args.input, output_path=args.output, topic=args.topic,
                       target_key=args.target_key, limit=args.limit, samples=args.samples,
                       model=args.model, reasoning_effort=args.reasoning_effort,

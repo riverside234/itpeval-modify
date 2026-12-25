@@ -7,8 +7,10 @@ import time
 import unittest
 import uuid
 
-from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import Checker
+from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import Checker, failure_obligation
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import PreparedNative, proof_cases
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.proof_completion import (
+    ProofCompletion, completion_trigger)
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.runtime import DspConfig, NATIVE_DIR
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.native_search import NativeSearch, copy_worker
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.preflight import control_record, preflight
@@ -30,6 +32,20 @@ class OnlyFacts(NativeSearch):
     """Of the optional steps, run only the search for facts that fit the goal."""
     def request(self, record, sketch, **options):
         return super().request(record, sketch, **{**options, 'heuristics': ('fitting facts',)})
+
+
+class ScriptedProver(ProofCompletion):
+    """Everything about the prover is real but the model."""
+    def __init__(self, answers):
+        super().__init__(None)
+        self.answers, self.prompts = list(answers), []
+
+    def metadata(self):
+        return {"model": "scripted"}
+
+    def _generate(self, prompt, deadline):
+        self.prompts.append(prompt.user_prompt)
+        return self.answers.pop(0)
 
 
 @unittest.skipUnless(os.environ.get("ITPEVAL_NATIVE_ISABELLE2026_CONFIG"),
@@ -134,8 +150,125 @@ class NativeIntegrationTests(unittest.TestCase):
         self.assertIn("show P using h by assumption", site["proof_after"])
         self.assertIn("sledgehammer", site["command"])
         self.assertTrue(any("False" in goal for goal in site["goals"]))
-        self.assertTrue(site["assumptions"])
+        self.assertEqual(["h: P"], site["local_facts"])
         self.assertTrue(site["chained_facts"])
+        self.assertEqual([], site["open_types"])
+
+    def test_snapshot_names_what_a_prover_can_cite(self):
+        config = replace(self.config, provers=("simp",))
+        sketch = ('proof -\n define m where "m = Suc n"\n have gt1: "0 < m" unfolding m_def by simp\n assume "R n"\n'
+                  r' have q1: "P ((f \<circ> g) k) \<or> k = 0" if h1: "Q k" and "R k" for k :: nat'
+                  '\n using gt1\n sledgehammer\n show ?thesis by simp\nqed')
+        row = control_record(sketch, conclusion=r'(n::nat) = n \<or> P ((f \<circ> g) n) \<or> Q n \<or> R n')
+        result = NativeSearch(config).request(row, sketch, directory=Checker(config).directory("test-facts-"),
+                                              action="search", heuristics=(), capture_completion_site=True,
+                                              deadline=time.monotonic() + config.target_timeout_s)
+        site = result["completion_site"]
+        self.assertLessEqual({"n :: nat", "m :: nat", "k :: nat"}, set(site["variables"]))
+        # An assumption without a name is cited by its statement.
+        self.assertEqual([r"\<open>R n\<close>", "m_def: m = Suc n", "gt1: 0 < m"], site["local_facts"][:3])
+        self.assertEqual({"h1: Q k", "that(2): R k"}, set(site["local_facts"][3:]))
+        library = [" ".join(fact.split()) for fact in site["library_facts"]]
+        # An equation between functions, for a function that the goal applies to one more argument. The
+        # library has this definition as comp_def and as o_def.
+        self.assertIn(r"_def: ?f \<circ> ?g = (\<lambda>x. ?f (?g x))", " ".join(library))
+        self.assertFalse([fact for fact in library if fact.startswith(("gt1:", "Zero_nat_def:", "iszero_def:"))])
+
+    def test_prover_closes_a_gap_that_the_real_search_leaves_open(self):
+        """Everything is real here but the model. Search does not find an induction, also not after a failed method."""
+        config = replace(self.config, hammer_timeout_s=5)
+        claim = r"(\<Sum>i\<le>{0}. i * i * i) * 4 = ({0} * ({0} + 1)) * ({0} * ({0} + 1))"
+        row = control_record(f'proof -\n have q1: "{claim.format("k")}" for k :: nat\n by (simp add: algebra_simps)\n'
+                             ' show ?thesis by (rule q1)\nqed', conclusion=claim.format("(n::nat)"))
+        answers = ['proof -\n show ?thesis by (rule mult.assoc)\nqed',
+                   'proof (induction k)\n case 0\n show ?case by simp\nnext\n case (Suc k)\n'
+                   r' have s1: "(\<Sum>i\<le>Suc k. i * i * i) * 4 = (\<Sum>i\<le>k. i * i * i) * 4 + Suc k * Suc k * Suc k * 4"'
+                   ' by simp\n show ?case unfolding s1 Suc.IH by (simp add: algebra_simps)\nqed']
+        prover = ScriptedProver(answers)
+        prompts = prover.prompts
+        result = Checker(config).check(row, proof_completion=prover, backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        report = result["proof_completion"]
+        self.assertEqual("hammer_timeout", report["trigger"])
+        self.assertEqual([("local", "failed"), ("feedback_repair", "verified")],
+                         [(a["scope"], a["status"]) for a in report["attempts"]])
+        self.assertIn("case (Suc k)", result["isabelle_proof"])
+        self.assertIn("STEP TO REPLACE (line 3 of the sketch)\n~~~\nby (simp add: algebra_simps)", prompts[0])
+        self.assertIn("ERROR OF THE STEP\n~~~\nFailed to finish proof (line 3):\ngoal (1 subgoal):", prompts[0])
+        self.assertIn("LIBRARY FACTS NEAR THE GOAL", prompts[0])
+        self.assertIn("k :: nat", prompts[0])
+        self.assertIn("FAILED COMMAND (line 2 of the replacement)\n~~~\nby (rule mult.assoc)", prompts[1])
+
+    def test_prover_corrects_the_steps_that_isabelle_rejects(self):
+        """Each correction lets the rest of the Sketch run up to its next mistake."""
+        sketch = """proof -
+ have constant: "n + 0 = n" by simp
+ have q1: "0 \\<le> n * True"
+  by simp
+ have q2: "n \\<le> n * n + n"
+ proof (rule impI)
+  assume "True"
+  show "False" by simp
+ qed
+ have q3: "n \\<le> n + m"
+ have q4: "n \\<le> n + m \\<and> n \\<le> n * n + n"
+ proof (rule conjI)
+  show "n \\<le> n + m" by (rule q3)
+ qed
+ show "n = m" using q2 q4 by simp
+qed"""
+        steps = [  # The line, the step to replace, its goals and the answers.
+            ("2", 'have constant: "n + 0 = n"', None, ['have q0: "n + 0 = n"']),
+            ("3", 'have q1: "0 \\<le> n * True"', None, ['have q1: "0 \\<le> n * n" by simp']),
+            ("6", 'proof (rule impI)\n  assume "True"\n  show "False" by simp\n qed', "n \\<le> n * n + n", ["by simp"]),
+            ("11", "(nothing: the sketch has no proof for the goal)", "n \\<le> n + m", ["by simp"]),
+            ("14", "qed", "n \\<le> n * n + n", ['next\n have r1: "n \\<le> n * n + n"',
+                                              'next\n show "n \\<le> n * n + n" by (rule q2)\nqed']),
+            ("15", 'show "n = m"', None, ["show ?thesis"])]
+        row = control_record(sketch, conclusion=r"(n::nat) \<le> n * n + n \<and> n \<le> n + m")
+        prover = ScriptedProver([answer for *_, answers in steps for answer in answers])
+        result = Checker(self.config).check(row, proof_completion=prover, backend_metadata=self.backend)
+        self.assertTrue(result["verified"], result["verify_error"])
+        report = result["proof_completion"]
+        self.assertEqual("rejected_step", report["trigger"])
+        self.assertEqual([(line, "local" if i == 0 else "feedback_repair")
+                          for line, *_, answers in steps for i in range(len(answers))],
+                         [(a["sketch_line"], a["scope"]) for a in report["attempts"]])
+        self.assertEqual({"rejected_step"}, {a["trigger"] for a in report["attempts"]})
+        prompts = iter(prover.prompts)
+        for line, step, goal, answers in steps:
+            prompt = next(prompts)
+            self.assertIn(f"STEP TO REPLACE (line {line} of the sketch)\n~~~\n{step}\n~~~", prompt)
+            self.assertIn("~~~\n" + goal + "\n~~~" if goal else "GOALS OF THE BLOCK WITH THE STEP\n~~~\n",
+                          prompt.replace("(n::nat)", "n").replace("(m::nat)", "m"))
+            for _ in answers[1:]:
+                self.assertIn("completion left a claim or a block of its own open", next(prompts))
+        # The sketch's own proof goes on after a claim without a proof.
+        for text in ('have q0: "n + 0 = n"\n by simp', "show ?thesis\n using q2 q4 by simp"):
+            self.assertIn(text, result["isabelle_proof"])
+        self.assertNotIn("True", result["isabelle_proof"])
+
+    def test_job_reports_its_gap_before_the_time_is_over(self):
+        """A job that is stopped from outside returns nothing, not even a replacement that Isabelle has accepted."""
+        from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case
+        claim = r"(\<Sum>i\<le>n. i * i * i) * 4 = (n * (n + 1)) * (n * (n + 1))"
+        cubes = control_record("by simp", conclusion=claim.replace("n * (n", "n * ((n::nat)", 1))
+        searching = replace(self.config, hammer_timeout_s=600)
+        slow_step = replace(self.config, step_timeout_s=600)  # The method of its record needs even longer.
+        for trigger, config, row, step, variables in (
+                ("hammer_timeout", searching, cubes, f'"{claim}"\n sledgehammer', ["n :: nat"]),
+                ("target_timeout", slow_step, timeout_hammer_case(slow_step).record, "True\n by dsp_regression_delay", [])):
+            with self.subTest(trigger):
+                native = NativeSearch(config)
+                parent = native.infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+                result = PreparedNative(config, parent).request(
+                    row, f"proof -\n have q1: {step}\n show ?thesis by (simp add: q1)\nqed", action="search",
+                    directory=Checker(config).directory("test-deadline-"), heuristics=(),
+                    capture_completion_site=True, deadline=time.monotonic() + 75)
+                self.assertEqual("timeout", result["failure_category"], result["error"])
+                site = result["completion_site"]
+                self.assertEqual(("3", variables), (site["line"], site["variables"]))
+                self.assertEqual(trigger, completion_trigger(result, failure_obligation(result["step_results"]), site))
 
     def test_failed_terminal_method_recovers_existential_from_saved_state(self):
         row = control_record('by (intro impI, rule exI[where x="0"], simp)',
@@ -349,6 +482,9 @@ qed'''
   have equal1: "of_nat m = of_nat n \<longleftrightarrow> m = n" for m n :: nat
     sledgehammer
   have list1: "rev (rev [True]) = [True]" by (rule general1)
+  have sum1: "of_nat m + (of_nat n + of_nat k) = of_nat (m + n) + of_nat k" for m n k :: nat
+  proof (rule zadd_int_left)
+  qed
   show ?thesis by simp
 qed'''
         config = replace(self.config, provers=("dsp_nonexistent_prover",))
@@ -356,6 +492,10 @@ qed'''
                                        backend_metadata=self.backend)
         self.assertTrue(result["verified"], result["verify_error"])
         self.assertIn(r'equal1: "(of_nat :: nat \<Rightarrow> int) m = of_nat n', result["isabelle_proof"])
+        # The rule is about integers. It does not fit the claim, which leaves its type open, so Isabelle rejects it.
+        self.assertIn(r'sum1: "(of_nat :: nat \<Rightarrow> int) m + ', result["isabelle_proof"])
+        self.assertEqual([False, True], [step["success"] for step in result["step_results"]
+                                         if step["command"] == "proof (rule zadd_int_left)"])
         # A general claim that has a proof stays general.
         self.assertIn('general1: "rev (rev xs) = xs" for xs', result["isabelle_proof"])
         shown = '''proof (intro allI)
@@ -560,6 +700,26 @@ qed'''
         self.assertEqual(0, result['search_summary']['candidate_timeouts'])
         self.assertEqual(0, result['search_summary']['hammer_attempts'])
 
+    def test_finished_proof_runs_as_it_stands(self):
+        """The experiments without a Sketch: no search, no repair, and a limit for a command that hangs."""
+        from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case
+        from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker import HEURISTICS
+        from eval.sampled_evaluation.finished_proof import WithoutSearch
+        config = replace(self.config, step_timeout_s=60, target_timeout_s=120)
+        row = timeout_hammer_case(config).record  # Its delay is longer than the 30 seconds for one command.
+        for proof, category in (("by simp", ""), ("by (rule refl)", "sketch_step_failure"),
+                                ("apply dsp_regression_delay\ndone", "timeout")):
+            with self.subTest(proof=proof):
+                result = WithoutSearch(NativeSearch, config).request(
+                    row, proof, action="search", heuristics=HEURISTICS,
+                    directory=Checker(config).directory("test-finished-"),
+                    deadline=time.monotonic() + config.target_timeout_s)
+                self.assertEqual((not category, category), (result["success"], result["failure_category"]), result.get("error"))
+                steps = result["step_results"]
+                self.assertEqual([proof.partition("\n")[0]],
+                                 [step["command"].strip() for step in steps if step["mode"] == "completion"])
+                self.assertFalse({"search", "hammer", "heuristic", "terminal_repair"} & {step["mode"] for step in steps})
+
     def test_total_heuristic_budget_leaves_hammer_an_opportunity(self):
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case
         config=replace(self.config,step_timeout_s=0.1,provers=('simp',))
@@ -576,14 +736,24 @@ qed'''
         self.assertEqual(1,row['search_summary']['hammer_successes'])
         self.assertNotIn('dsp_regression_delay',row['isabelle_proof'])
 
-    def test_sledgehammer_reserve_skips_heuristics_when_budget_is_short(self):
-        config = replace(self.config, target_timeout_s=90, hammer_timeout_s=90,
-                         step_timeout_s=1, provers=('simp',))
-        result = Checker(config).check(control_record('proof -\n show ?thesis\n sledgehammer\nqed'), backend_metadata=self.backend)
-        self.assertTrue(result['verified'], result['verify_error'])
-        self.assertEqual(0, result['search_summary']['heuristic_attempts'])
-        self.assertEqual(1, result['search_summary']['hammer_successes'])
-        self.assertEqual(1, result['search_summary']['reconstruction_successes'])
+    def test_with_little_time_fast_methods_run_and_sledgehammer_keeps_its_turn(self):
+        """The search in the rest of a Sketch can start late, when a model has replaced a step before it."""
+        from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case
+        # Sledgehammer and the replay of its proof could take longer than there is time.
+        config = replace(self.config, target_timeout_s=90, hammer_timeout_s=90, step_timeout_s=1, provers=('simp',))
+        case = timeout_hammer_case(config)
+        class OnlySlowMethods(NativeSearch):
+            def request(self, record, sketch, **options):
+                options['heuristics'] = (case.candidate,) * 3
+                return super().request(record, sketch, **options)
+        for factory, closed_by, unused in ((NativeSearch, 'heuristic_successes', 'hammer_successes'),
+                                           (OnlySlowMethods, 'hammer_successes', 'heuristic_successes')):
+            with self.subTest(closed_by):
+                result = Checker(config, native_factory=factory).check(case.record, backend_metadata=self.backend)
+                self.assertTrue(result['verified'], result['verify_error'])
+                # Fast methods run at the same time, so more than one can succeed.
+                self.assertGreaterEqual(result['search_summary'][closed_by], 1)
+                self.assertEqual(0, result['search_summary'][unused])
 
     def test_pair_sum_rules_are_generic_and_preserve_pointwise_assumptions(self):
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.checker import HEURISTICS
@@ -885,7 +1055,7 @@ qed'''
         checker = Checker(self.config, native_factory=lambda cfg: PreparedNative(cfg, parent))
         for topic, name in (
             ('078_the_cauchy-schwarz_inequality', 'norm_cauchy_schwarz'),
-            ('089_the_factor_and_remainder_theorems', 'poly_zero'),
+            ('089_the_factor_and_remainder_theorems', 'poly_add'),
             ('098_bertrand_s_postulate', 'bertrand'),
         ):
             with self.subTest(topic=topic):

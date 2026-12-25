@@ -33,12 +33,14 @@ from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_l
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.common import DATASET_ROOT
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.context import theory_header
 from eval.pipeline.hol_light_to_isabelle.most_match_pipeline.extract_hol_light import extract_records as extract_most_match
-from eval.pipeline.proof_transfer.llm import DEFAULT_DRAFT_MODEL, resolve_model_config
+from eval.pipeline.proof_transfer.llm import DEFAULT_DRAFT_MODEL, DEFAULT_REASONING_EFFORT, resolve_model_config
 
-from .direct_translation import ARM as ITPEVAL_ARM, run_direct_translation
+from .direct_translation import run_direct_translation
 from .draft import DraftStage, draft_arm
 from .export_theories import export_theories
 from .failure_report import write_failure_report
+from .finished_proof import FINISHED_PROOFS
+from .original_dsp import OriginalDsp
 from .reuse import SampleCache, sibling_samples
 from .summary_report import write_report
 
@@ -51,10 +53,19 @@ EXTRACT = {
 EXPERIMENTS = {
     "sketch": "the pipeline (default)",
     "draft": "the pipeline with a mathematical Draft between the HOL Light proof and the Sketch",
+    "dsp": "the original Draft, Sketch, and Prove from the Isabelle statement alone, with this pipeline's search",
+    "atp": "one request for the proof of the Isabelle statement alone, without search",
     "itpeval": "ITPEval's one-step translation without context, Sketch or search",
+    "itpeval-statement": "ITPEval's translation of the proof for the given Isabelle statement and context",
 }
 COMPARISON_DATASETS = {"hundred-theorems"}
-# The choices of --model. A profile without a thinking level uses high.
+UNUSED_OPTIONS = {
+    "dsp": ("helper_config", "proof_completion"),
+    "atp": ("helper_config", "proof_completion"),
+    "itpeval": ("helper_config", "proof_completion", "staged", "export_theories"),
+    "itpeval-statement": ("proof_completion",),
+}
+# The choices of --model. All use the default thinking level, because their profiles name none.
 MODELS = {
     DEFAULT_DRAFT_MODEL: "eval/configs/inference/api.example.json",
     "claude-sonnet-5-5": "eval/configs/inference/claude_sonnet_5_5.example.json",
@@ -170,6 +181,11 @@ def load_sample(run, *, dataset, count, seed):
     return records, sample
 
 
+def experiment_arm(experiment, context):
+    """The folder of an experiment. The first two are named after the way they select their context."""
+    return {"sketch": context, "draft": draft_arm(context)}.get(experiment, experiment)
+
+
 def results_folder(arm, model):
     """The default model has the plain folder names. Every other choice of --model has its own folders."""
     return arm if model == DEFAULT_DRAFT_MODEL or model not in MODELS else f"{arm}-{model}"
@@ -190,11 +206,11 @@ def run(args):
     run_dir = repo_path(Path(dataset.results_dir) / "context_helpers" / "sampled" / f"n{args.count}-seed-{seed}")
     helper = ContextConfig.load(args.helper_config)
     context = context_arm(mode="expand", native=False, cross_file=helper.cross_file)
-    arm = {"sketch": context, "draft": draft_arm(context), "itpeval": ITPEVAL_ARM}[args.experiment]
+    arm = experiment_arm(args.experiment, context)
     profile = args.llm_config or MODELS[args.model]
     folder = arm  # An inspection sends no request, so it is the same for every model.
     if not args.inspect_only:
-        folder = results_folder(arm, resolve_model_config(profile, default_effort="high", dry_run=True).model)
+        folder = results_folder(arm, resolve_model_config(profile, dry_run=True).model)
     output = repo_path(run_dir / folder)
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
@@ -215,31 +231,36 @@ def run(args):
     print(f"Sample {sample_id} (the same for every experiment)", flush=True)
 
     summary, outcomes, llm, error, status = None, [], None, None, 0
-    completion = cache = draft = None
+    completion = cache = stage = None
     try:
         if args.inspect_only:
             native = None
         else:
             native = DspConfig.load(args.config or native_config_path(args.dataset))
-            llm = resolve_model_config(profile, default_effort="high")
+            llm = resolve_model_config(profile)
             print(f"Model {llm.model}, thinking level {llm.reasoning_effort}", flush=True)
             completion = resolve_completion(args, llm)
+            # ITPEval builds whole theories. The other experiments share their context checks.
             cache = SampleCache(output, proof_output, sample, resume=not args.no_resume, context_arms=[
-                results_folder(name, model) for name in (context, draft_arm(context)) for model in MODELS])
+                results_folder(experiment_arm(name, context), model)
+                for name in EXPERIMENTS if name != "itpeval" for model in MODELS])
         if args.experiment == "itpeval":
             summary = run_direct_translation(records, output=output, folders=cache.dirs if cache else [], config=native,
                                              llm=llm, parallel=parallel_options(args), concurrency=sketch_limit,
                                              inspect_only=args.inspect_only)
         else:
-            if args.experiment == "draft":
-                draft = DraftStage(dataset, context, llm=llm, concurrency=sketch_limit, folders=cache.dirs,
-                                   output=proof_output, max_prompt_chars=helper.max_prompt_chars)
+            if args.experiment in ("draft", "dsp"):
+                options = dict(llm=llm, concurrency=sketch_limit, folders=cache.dirs, output=proof_output)
+                stage = (DraftStage(dataset, context, max_prompt_chars=helper.max_prompt_chars, **options)
+                         if args.experiment == "draft" else OriginalDsp(dataset, records, **options))
+            elif args.experiment in FINISHED_PROOFS:
+                stage = FINISHED_PROOFS[args.experiment](dataset, records)
             summary = run_experiment(records, output=output, arm=context, helper_config=helper,
                                      dataset_root=DATASET_ROOT, inspect_only=args.inspect_only, native_config=native,
                                      llm=llm, parallel=parallel_options(args), sketch_concurrency=sketch_limit,
                                      overlap=not args.staged, resume=not args.no_resume,
                                      proof_completion=use_completion, completion=completion, sample_cache=cache,
-                                     draft=draft)
+                                     stage=stage)
         if args.inspect_only:
             status = int(summary["blocked_targets"] > 0)
         else:
@@ -282,17 +303,17 @@ def main():
     parser.add_argument("--seed", type=int, help="Sampling seed. A seed is generated and saved when omitted.")
     parser.add_argument("--experiment", choices=EXPERIMENTS, default="sketch",
                         help="; ".join(f"{name} = {text}" for name, text in EXPERIMENTS.items())
-                        + ". The last two need --dataset hundred-theorems")
+                        + ". All but the first need --dataset hundred-theorems")
     parser.add_argument("--expected-root", help=f"Lab repo {LAB_REPO_ROOT}")
     parser.add_argument("--config", help="Native Isabelle2026 JSON config")
     model = parser.add_mutually_exclusive_group()
     model.add_argument("--model", choices=MODELS, default=DEFAULT_DRAFT_MODEL,
-                       help="API model of the Sketch, Draft or translation requests, with high thinking "
+                       help=f"API model of all requests, with {DEFAULT_REASONING_EFFORT} thinking "
                             "(default %(default)s). Its key comes from eval/.env")
     model.add_argument("--llm-config", metavar="PROFILE", help="JSON inference profile to use instead of --model")
     parser.add_argument("--helper-config", help="Mode B selection settings JSON")
     parser.add_argument("--sketch-concurrency", type=int, default=8,
-                        help="Maximum in-flight Sketch, Draft or translation requests")
+                        help="Maximum model requests in flight")
     add_completion_arguments(parser)
     parser.add_argument("--staged", action="store_true", help="Finish all Sketch requests before Isabelle proof checking")
     parser.add_argument("--no-resume", action="store_true", help="Regenerate Sketches and recheck proofs for the saved sample")
@@ -315,12 +336,13 @@ def main():
         parser.error("--export-theories needs a completed verification run")
     if args.experiment != "sketch" and args.dataset not in COMPARISON_DATASETS:
         parser.error(f"--experiment {args.experiment} needs --dataset hundred-theorems")
-    if args.experiment == "draft" and args.inspect_only:
-        parser.error("the Draft experiment selects the same references as --experiment sketch. Inspect that one")
-    if args.experiment == "itpeval":
-        unused = [name for name in ("helper_config", "proof_completion", "staged", "export_theories") if getattr(args, name)]
-        if unused:
-            parser.error("--experiment itpeval does not use " + ", ".join("--" + name.replace("_", "-") for name in unused))
+    if args.inspect_only and args.experiment in ("draft", "dsp"):
+        parser.error("the Draft experiment selects the same references as --experiment sketch. Inspect that one"
+                     if args.experiment == "draft" else "--experiment dsp selects no references to inspect")
+    unused = [name for name in UNUSED_OPTIONS.get(args.experiment, ()) if getattr(args, name)]
+    if unused:
+        parser.error(f"--experiment {args.experiment} does not use "
+                     + ", ".join("--" + name.replace("_", "-") for name in unused))
     if args.memory_per_worker_gb is None:
         args.memory_per_worker_gb = 4.0 if args.dataset == "babel-formal" else 12.0
     try:

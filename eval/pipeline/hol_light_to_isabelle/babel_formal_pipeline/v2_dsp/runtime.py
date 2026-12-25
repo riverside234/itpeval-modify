@@ -112,7 +112,7 @@ class DspConfig:
     preplay_timeout_s: float = 10
     target_timeout_s: float = 1200
     reconstruction_timeout_s: float | None = 60
-    proof_completion_timeout_s: float = 300
+    proof_completion_timeout_s: float = 900
     feedback_repair_enabled: bool = True
 
     def __post_init__(self):

@@ -54,8 +54,7 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
         raise ValueError("no matching Sketch inputs")
     config = resolve_model_config(
         llm_config, model=model, reasoning_effort=reasoning_effort,
-        max_output_tokens=max_output_tokens, default_effort="high",
-        dry_run=dry_run)
+        max_output_tokens=max_output_tokens, dry_run=dry_run)
     output_path = pisa_output_path(output_path, results_dir=results_dir, filename="sketches.jsonl",
                                      mode=sketch_source, config=config, records=records)
     if dry_run:
@@ -187,7 +186,7 @@ def main(*, legacy: bool = False, default_input: str = DEFAULT_INPUT,
         parser.error("direct mode requires --records or --input")
     chosen_config = resolve_model_config(
         args.llm_config, model=args.model, reasoning_effort=args.reasoning_effort,
-        max_output_tokens=args.max_output_tokens, default_effort="high", dry_run=args.dry_run)
+        max_output_tokens=args.max_output_tokens, dry_run=args.dry_run)
     generate_sketches(input_path=args.input, output_path=args.output, topic=args.topic,
                       target_key=args.target_key, limit=args.limit, samples=args.samples,
                       model=args.model, reasoning_effort=args.reasoning_effort,

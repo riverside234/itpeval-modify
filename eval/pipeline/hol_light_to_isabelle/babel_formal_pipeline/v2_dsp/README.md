@@ -220,36 +220,108 @@ Set `--completion-llm-config PATH` to select a different profile, or
 Standalone Prove accepts `--llm-config PATH` as an alias. The
 `--completion-concurrency` option sets a separate request limit.
 
-After a recorded Hammer or reconstruction timeout, Isabelle reports the exact
-source command, checked prefix, subgoals, and local facts when available.
-The model gets one local attempt for each distinct timed-out obligation.
+The prover starts in two cases. Any other failure, such as a Sketch that the
+safety guard refuses, does not start it.
+
+- **Timeout:** a Hammer or reconstruction timeout leaves a gap open, or the
+  time for the whole check ends there. The trigger is `hammer_timeout`,
+  `reconstruction_timeout` or `target_timeout`.
+- **Rejected step:** Isabelle refuses a step of the Sketch
+  (`sketch_step_failure`), and the search cannot go on without it. The trigger
+  is `rejected_step`. A failed `by`, `using` or `unfolding` is not such a step,
+  because the search takes over there.
+
+The worker reports the source command, the checked proof before it and the
+rest of the Sketch. It adds the goals with their types, the variables, the facts of the proof so far with their names, and
+about 40 library facts near the goal. These are the rules and equations that
+match the goal and the first facts of Isabelle's own relevance filter. The
+later searches at the same gap do not hide the timeout. The request also
+shows why the step's own method failed and which goals plain `auto` or `simp`
+left open. These often name the missing case or side condition.
+
+The prover's system prompt (`proof_completion.py`) shares the Sketch prompt's
+rules on facts, types, proof states and the steps that search does not find.
+It leaves out the rules about gaps and adds what is different here. Nothing
+repairs the prover's text. At a gap the usual methods have already failed on
+the whole step. Facts passed with `using` are premises of the first method.
+
+Its rules on single steps come from the saved n60, n100 and n180 Sketches.
+Isabelle rejected about 150 of their 3,000 explicit `by` steps, and search
+repaired most of these. A prover has no such help: at this rate a proof with
+14 steps passes only half the time. So the prompt asks for alternative
+methods in each step. Nearly half of the rejected steps were `simp` or `auto`
+calls that left a goal. In about half of these the same expression stood there
+in two forms, and in a quarter a small side condition or an edge case was
+missing.
+
+The user prompt starts with the target's own material, which is the same for all
+attempts, so the provider can read it from its cache. The open step and the
+task come last.
+
+What a local attempt replaces after a rejected step depends on the step:
+
+- A step that should prove an open goal, such as `proof (rule impI)`, goes
+  together with its whole subproof, up to the matching `qed`. The replacement
+  must prove the goal, as at a gap.
+- Any other step, such as a `have` with a type error, a `show` that fits no goal
+  or a `qed` that comes too early, is a command of a block. The replacement is
+  one or more commands, and the rest of the Sketch must fit them. A corrected
+  claim can come without a proof. Then the Sketch's own proof of the claim runs,
+  with the usual search.
+
+Sometimes the cause is not the rejected step but a claim around it that leaves
+its type open. A fact about real numbers does not fit such a claim. The search
+then goes back to the claim and tries it with a number type, as it does for a
+gap that stays open. This happens in every run, also without the prover.
+
+In batch mode Isabelle notices a `show` that fits no goal only after the
+proof of the claim. The worker checks it at once, as the editor does. This
+saves a search that cannot help.
+
+The model gets one local attempt for each distinct open or rejected step.
 If Isabelle rejects that fragment, Feedback Repair sends the rejected code,
-the diagnostic, and any available command, goals, assumptions and chained
-facts to the same model once. A fragment that the safety guard refuses
+the error, the command that failed, and the goals and further facts at that
+point to the same model once. A fragment that the safety guard refuses
 gets the guard's error instead. The retry replaces the entire fragment
 at the original boundary. The inner failure state is diagnostic only.
 API failures, worker failures and errors outside the patch skip this retry.
 
 When a patch closes its obligation, Isabelle continues through the remaining
-Sketch. A later timeout starts a new local attempt using the checked prefix,
-including previous successful repairs. If local completion fails or there
-is no usable site, the model can still attempt one full proof. Set
+Sketch. A later timeout or rejected step starts a new local attempt using the
+checked prefix, including previous successful repairs. If local completion fails or there
+is no usable site, the model can still attempt one full proof. It then sees
+the accepted part with the proofs that search found, the rest of the Sketch,
+and the last replacement with its error. Set
 `feedback_repair_enabled` to `false` in the native JSON config to run
 the previous local and full completion policy. Its default is `true` and
 it takes effect only with `--proof-completion`.
 
 In `proof_completion.attempts` the scopes are `local`, `feedback_repair` and
-`full`. A `local_closed` result means the worker reached another gap.
+`full`. A `local_closed` result means the worker reached another gap or
+rejected step. Each attempt has its own `trigger`. The `trigger` of the whole
+report is what stopped the Sketch first. The run summary counts the Sketches by
+it and keeps rejected steps apart from timeouts.
 Only closure of the entire theorem and its scopes earns `verified`.
 The initial failure and last unresolved native obligation are recorded
 separately. A feedback command line is relative to the rejected fragment,
 while `sketch_line` refers to the original Sketch.
 
-`proof_completion_timeout_s` defaults to 300 seconds per Sketch for all
+`proof_completion_timeout_s` defaults to 900 seconds per Sketch for all
 fallback model calls and Isabelle checks combined. Each initial local
 attempt can use up to half the original budget. A feedback retry can use
 up to half the remaining time. Full completion can use the rest.
-Advancing to a later obligation does not reset the timer.
+Advancing to a later obligation does not reset the timer. The wait for a
+free request does not count, and `queue_s` reports it. A local attempt needs
+time for its request, for the start of Isabelle and for the search in the
+rest of the Sketch. For the theorems that failed in the n180 run, a Sketch
+request took 81 seconds at the median and up to 159. A check with nothing to
+search took about a minute on the lab, and up to four under load. A budget of
+300 seconds would leave 150 for all of this.
+
+Every job ends by itself shortly before its deadline. It then reports the gap
+that it was working on, so an accepted replacement is not lost when the time
+runs out later in the Sketch. If little time is left for a gap, the fast
+methods still run first, and most of the time stays for Sledgehammer.
 
 ## Lab setup
 

@@ -141,9 +141,55 @@ class RsumRegressionTests(unittest.TestCase):
         search = {"failure_category": "missing_reconstruction"}
         detail = checker.failure_obligation([timed_out, failed])
         self.assertEqual(["by (metis h)"], detail["timed_reconstructions"])
-        self.assertEqual("reconstruction_timeout", checker.timeout_trigger(search, detail))
-        detail = checker.failure_obligation([timed_out, {**failed, "source_state": "8"}])
-        self.assertIsNone(checker.timeout_trigger(search, detail))
+        self.assertEqual("reconstruction_timeout", checker.completion_trigger(search, detail))
+        next_step = dict(mode="search", source_state="7", success=True, line="9", command="have later: True")
+        detail = checker.failure_obligation([timed_out, next_step, {**failed, "source_state": "8"}])
+        self.assertIsNone(checker.completion_trigger(search, detail))
+
+    def test_gap_reports_its_own_error_and_the_goals_that_auto_left(self):
+        def failed(mode, command, error, state="3"):
+            return dict(mode=mode, source_state=state, success=False, line="10", command=command,
+                        error=error + '\nAt command "by" (line 10)')
+        def left(goals, state="3"):
+            return failed("heuristic", "by auto", f"Failed to finish proof (line 1):\ngoal (1 subgoal):\n 1. {goals}", state)
+        own = "Failed to finish proof (line 10):\ngoal (1 subgoal):\n 1. n = 0 \\<Longrightarrow> P 0"
+        unchanged = failed("heuristic", "by presburger", "Failed to apply initial proof method (line 1):\n"
+                           "using this:\n  h\ngoal (1 subgoal):\n 1. P\n     n")
+        for goals, stuck in (("0 < n", {"method": "auto", "goals": "1. 0 < n"}), ("h \\<Longrightarrow> P n", None)):
+            with self.subTest(goals):
+                detail = checker.failure_obligation([
+                    dict(mode="search", source_state="2", success=True, line="9", command="have h: P n"),
+                    failed("search", "by (simp add: f_def)", own), unchanged, left(goals),
+                    failed("hammer", "native Sledgehammer", "timeout"), left("goal of a later round", "4"),
+                    failed("terminal_repair", "by (simp add: f_def)", "timeout", "2")])
+                self.assertEqual(own, detail["step_error"])
+                self.assertEqual(stuck, detail.get("stuck_goals"))
+
+    def test_timeout_of_a_gap_is_reported_although_other_searches_follow_it(self):
+        # The worker looks for more facts after Sledgehammer, and it starts again from what simp or auto leaves.
+        hammer = dict(mode="hammer", source_state="3", success=False, line="0", command="native Sledgehammer",
+                      error="native Sledgehammer timed out", timeout_scope="hammer")
+        steps = [dict(mode="search", source_state="2", success=True, line="9", command="have h: P"),
+                 dict(mode="heuristic", source_state="3", success=False, error="goal (1 subgoal): first"),
+                 hammer,
+                 dict(mode="facts", source_state="3", success=False, command="longer chain of library rules",
+                      error="Found no proof"),
+                 dict(mode="simplification", source_state="3", success=True, command="apply auto"),
+                 dict(mode="heuristic", source_state="4", success=False, error="goal (1 subgoal): simplified")]
+        timed_out = dict(mode="reconstruction", source_state="4", success=False, timeout_scope="candidate",
+                         command="by (metis h)")
+        no_facts = dict(mode="facts", source_state="4", success=False, error="Found no proof")
+        repair = dict(mode="terminal_repair", source_state="2", success=False, line="10", command="by simp")
+        for name, more in {"later searches": [no_facts], "second Sledgehammer": [{**hammer, "source_state": "4"}, no_facts],
+                           "replay": [{**hammer, "source_state": "4", "success": True}, timed_out, no_facts],
+                           "failed by": [no_facts, repair]}.items():
+            with self.subTest(name):
+                detail = checker.failure_obligation(steps + more)
+                self.assertEqual("hammer", detail["mode"])
+                self.assertEqual("hammer_timeout", checker.completion_trigger({"failure_category": "timeout"}, detail))
+                self.assertIn("first", detail["goal_diagnostic"])
+                self.assertEqual("9", detail["preceding_line"])
+                self.assertEqual(["by (metis h)"] if name == "replay" else None, detail.get("timed_reconstructions"))
 
     def test_general_timeout_probe_requires_hammer_from_the_original_state(self):
         case = timeout_hammer_case(self.config)
@@ -167,6 +213,7 @@ class RsumRegressionTests(unittest.TestCase):
         steps = [dict(mode='heuristic', success=False, source_state='1', timeout_scope='candidate'),
                  dict(mode='hammer', success=True, source_state='1'),
                  dict(mode='reconstruction', success=True, source_state='1'),
+                 dict(mode='search', success=True, source_state='2', command='have later: True'),
                  dict(mode='heuristic', success=False, source_state='2', timeout_scope='candidate'),
                  dict(mode='hammer', success=False, source_state='2')]
         summary = checker.search_summary(steps)

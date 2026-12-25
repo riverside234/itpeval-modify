@@ -194,13 +194,16 @@ fun inspect_fact ctxt forbidden requested =
 
 fun proof_state_fields state =
   let
-    val {context, facts, goal} = Proof.goal (Toplevel.proof_of state);
+    val proof = Toplevel.proof_of state;
+    val {context, facts, goal} = Proof.goal proof;
     val ctxt = Config.put Printer.show_types true context;
+    (* Between the steps of a block these are the goals of the block. Its facts are not chained to the next step. *)
+    val chained =
+      if can Proof.assert_backward proof then facts else these (try (Proof.the_facts o Proof.assert_chain) proof);
     fun items name render values = elem name [] (map (text "item" o render) values);
   in
     [items "goals" (Syntax.string_of_term ctxt) (take 8 (Thm.prems_of goal)),
-     items "assumptions" (Thm.string_of_thm ctxt) (take 24 (rev (Assumption.all_prems_of ctxt))),
-     items "chained_facts" (Thm.string_of_thm ctxt) (take 24 facts)]
+     items "chained_facts" (Thm.string_of_thm ctxt) (take 24 chained)]
   end;
 
 fun command_fields span =
@@ -208,11 +211,47 @@ fun command_fields span =
     if Token.is_proper tok then Position.line_of (Token.pos_of tok) else NONE) span
   in [text "line" (the_default "" (Option.map string_of_int line)), text "command" (source_text span)] end;
 
+fun command_name span = (case filter Token.is_proper span of [] => "" | tok :: _ => Token.content_of tok);
+fun proves_goal state = can (Proof.assert_backward o Toplevel.proof_of) state;
+
+(* The steps that prove a goal, up to their by, done or qed, and the steps after them. The first part is
+   empty if the steps do not begin with such a proof. *)
+fun split_proof steps =
+  let
+    fun go _ _ [] = NONE
+      | go depth proof (span :: rest) =
+          let
+            val name = command_name span;
+            val depth' = if name = "proof" then depth + 1 else if name = "qed" then depth - 1 else depth;
+            val more = (rev (span :: proof), rest);
+          in
+            if depth' = 0 andalso member (op =) ["by", "done", "qed", ".", "..", "sledgehammer"] name then SOME more
+            else if depth' > 0 orelse
+              member (op =) ["", "using", "unfolding", "supply", "apply", "defer", "prefer", "back"] name
+            then go depth' (span :: proof) rest
+            else NONE
+          end;
+  in the_default ([], steps) (go 0 [] steps) end;
+
+(* What a model can replace when Isabelle rejects a step: the step, a proof that still serves a corrected
+   version of it, and the rest. A step that should prove the goal of the state goes with all steps of that
+   proof. It is empty if the Sketch has no proof there. Any other step is a command of a block. *)
+fun rejected_step state span rest =
+  if proves_goal state then
+    let val (proof, after) = split_proof (span :: rest) in (proof, [], after) end
+  else if member (op =) ["have", "hence", "show", "thus", "obtain", "consider", "interpret"] (command_name span)
+  then let val (proof, after) = split_proof rest in ([span], proof, after) end
+  else ([span], [], rest);
+
 (* The patch boundary is the original obligation before any search transformations. *)
-fun completion_site state before_text span after_text =
-  elem "completion_site" []
-    (command_fields span @ [text "proof_before" before_text, text "proof_after" after_text] @
-     proof_state_fields state);
+fun completion_site state state_fields before_text span (step, own_proof, after) =
+  let val source = implode o map source_text in
+    elem "completion_site" []
+      ([hd (command_fields span), text "command" (source step),
+        text "step_kind" (if proves_goal state then "proof" else "command"),
+        text "proof_before" before_text, text "own_proof" (source own_proof), text "proof_after" (source after)]
+       @ state_fields)
+  end;
 
 fun run driver_theory request_file result_file =
   let
@@ -228,7 +267,7 @@ fun run driver_theory request_file result_file =
     val _ = if member (op =) ["context", "search", "inspect_facts", "complete"] action
             then () else fail "protocol_error" "bad action";
     (* Only search_steps on the suffix can emit a new site during completion.
-       It runs after closes_obligation has accepted the local patch. *)
+       It runs after local_proof has accepted the patch. *)
     val capture_site =
       (action = "search" orelse
        (action = "complete" andalso is_some (optional_child nodes "completion_prefix"))) andalso
@@ -244,7 +283,11 @@ fun run driver_theory request_file result_file =
     val reconstructed = Unsynchronized.ref "";
     val stage = Unsynchronized.ref "context_error";
     val timer = Timer.startRealTimer ();
-    val whole_budget = number nodes "remaining_s";
+    (* From outside the job ends at this time without a result. End before that, so that the site of an open
+       gap and all that is known about it are not lost. *)
+    val whole_budget =
+      let val budget = Real.min (number nodes "remaining_s", number nodes "expires_at" - Time.toReal (Time.now ()))
+      in budget - Real.min (10.0, 0.1 * budget) end;
     val step_budget = number nodes "step_timeout_s";
     val context_budget = number nodes "context_step_timeout_s";
     val reconstruction_limit =
@@ -288,6 +331,32 @@ fun run driver_theory request_file result_file =
     fun remaining () = whole_budget - Time.toReal (Timer.checkRealTimer timer);
     fun reconstruction_budget () =
       (case reconstruction_limit of NONE => remaining () | SOME limit => limit);
+    (* What a model needs that goes on from a state. The search for library facts takes some seconds, so it
+       must leave the most of the time. *)
+    fun completion_state state =
+      let
+        val proof = Toplevel.proof_of state;
+        val ctxt = Proof.context_of proof;
+        fun items name values = elem name [] (map (text "item") values);
+        fun with_name (name, prop) =
+          if String.isPrefix Symbol.open_ name then name else name ^ ": " ^ Syntax.string_of_term ctxt prop;
+        val own = DSP_Rules.cited_facts ctxt (!outer_facts) (the (!target_context));
+        val seconds = Real.min (step_budget, 0.25 * remaining ());
+        val close =
+          if seconds < 1.0 then []
+          else these (DSP_Rules.within seconds (fn () =>
+            SOME (DSP_Sledgehammer.close_facts (library_of ctxt) (map #2 own) proof)) ());
+      in
+        proof_state_fields state @
+        [items "open_types" (open_types state),
+         items "variables" (map (fn (x, T) => x ^ " :: " ^ Syntax.string_of_typ ctxt T) (DSP_Rules.variables ctxt)),
+         items "local_facts" (map with_name own),
+         items "library_facts" (map with_name close)]
+      end;
+    fun state_fields state =
+      (case try completion_state state of
+        SOME fields => fields
+      | NONE => the_default [] (try proof_state_fields state));
     fun bounded seconds f arg =
       let val budget = Real.min (seconds, remaining ())
       in if budget <= 0.0 then fail "timeout" "whole-target deadline exceeded"
@@ -358,9 +427,12 @@ fun run driver_theory request_file result_file =
              member (op =) ["by", "apply", "apply_end", "proof", "qed", "done"] (Toplevel.name_of tr)
           then bounded (reconstruction_budget ())
           else bounded (if mode = "context" then context_budget else step_budget);
+        (* A show that fits no goal fails only when its proof ends, after a search that cannot help. As in the
+           editor, Isabelle can check it at once. *)
+        val run = Toplevel.command_exception tr
+          |> (mode <> "context" andalso member (op =) ["show", "thus"] (Toplevel.name_of tr)) ? Interactive.setmp true;
       in
-        (case attempt mode command line
-          (fn () => run_command (Toplevel.command_exception tr) state) of
+        (case attempt mode command line (fn () => run_command run state) of
           SOME next => (state_serial := !state_serial + 1; next)
         | NONE => fail (!stage) ("failed command: " ^ command ^ "\n" ^ !last_error))
       end;
@@ -514,7 +586,8 @@ fun run driver_theory request_file result_file =
         val _ = Proof.assert_backward (Toplevel.proof_of initial);
         val (fitting_facts, methods) =
           List.partition (fn name => name = "fitting facts") (values nodes "heuristics");
-        fun time_for seconds = remaining () > hammer_reserve + seconds;
+        (* With little time left, most of it is for Sledgehammer. Fast methods come first even then. *)
+        fun time_for seconds = remaining () - Real.min (hammer_reserve, 0.7 * remaining ()) > seconds;
         fun solve simplified state chunks =
           if closes_obligation initial state then (cat_lines (rev chunks), state)
           else
@@ -592,7 +665,6 @@ fun run driver_theory request_file result_file =
             step first (state, []) |> Option.map (fn reached =>
               fold (fn command => fn result => the_default result (step command result)) rest reached))
       end;
-    fun command_name span = (case filter Token.is_proper span of [] => "" | tok :: _ => Token.content_of tok);
     fun check_proof_span span =
       let val _ = check_proof_tokens span; val name = command_name span in
         (* The search has its own provers and limits, so ignore any parameters. *)
@@ -806,7 +878,7 @@ fun run driver_theory request_file result_file =
                 | NONE => repair_from "original_goal" reason cited state);
               val (proof, next) = Exn.release outcome;
             in (ensure_real next, chunks @ [proof ^ "\n"]) end;
-          val is_terminal = name = "by" andalso can (Proof.assert_backward o Toplevel.proof_of) state;
+          val is_terminal = name = "by" andalso proves_goal state;
         in
           if takes_facts andalso #2 (meant_by_that state) andalso
             exists (fn tok => Token.content_of tok = "that") span
@@ -831,16 +903,27 @@ fun run driver_theory request_file result_file =
             | Exn.Exn (Terminal_Timeout _) => repair "method_timeout"
             | Exn.Exn exn => Exn.reraise exn)
         end;
+    (* A step can also be rejected because a claim around it has left its type open. A fact for real does not
+       fit such a claim, and no other step in its proof can change that. Like a gap, it needs the version of
+       the claim with a number type. *)
+    fun name_open_type state exn =
+      (case exn of
+        Failure ("sketch_step_failure", _) =>
+          (case inter (op =) (these (try open_types state)) (map #2 (!typed_later)) of
+            [] => exn
+          | names => Failure ("open_type", space_implode " " names))
+      | _ => exn);
     fun search_steps [] result = result
       | search_steps (span :: rest) (result as (state, chunks)) =
-          (case Exn.capture (proof_step span) result of
+          (case Exn.capture (proof_step span) result |> Exn.map_exn (name_open_type state) of
             Exn.Res next =>
               (case (if member (op =) ["have", "hence", "show", "thus", "obtain", "consider"] (command_name span)
                   andalso not (null (open_types (#1 next)))
                 then with_number_types span state (#1 next) else NONE) of
                 NONE => search_steps rest next
               | SOME (names, source) =>
-                  (* Only if a gap of this claim stays open, start again from the claim with a number type. *)
+                  (* Only if its proof has a gap that stays open or a rejected step, start again from the claim
+                     with a number type. *)
                   let
                     val (others, hidden) = (!typed_later, !hidden_that);
                     val _ = typed_later := map (pair (Toplevel.proof_level (#1 next))) names @ others;
@@ -858,28 +941,34 @@ fun run driver_theory request_file result_file =
                   end)
           | Exn.Exn exn =>
               let
-                val eligible = (case exn of
-                    Failure ("timeout", _) => true
-                  | Failure ("missing_reconstruction", _) => true
-                  | _ => false);
-                val _ = if capture_site andalso eligible andalso Toplevel.is_proof state then
-                    failed_site := try (fn () => completion_site state (implode chunks) span
-                      (implode (map source_text rest))) ()
+                val replaced = (case exn of
+                    Failure ("timeout", _) => SOME ([span], [], rest)
+                  | Failure ("missing_reconstruction", _) => SOME ([span], [], rest)
+                  | Failure ("sketch_step_failure", _) => SOME (rejected_step state span rest)
+                  | _ => NONE);
+                val _ = if capture_site andalso is_some replaced andalso Toplevel.is_proof state then
+                    failed_site :=
+                      SOME (completion_site state (state_fields state) (implode chunks) span (the replaced))
                   else ();
               in Exn.reraise exn end);
     fun explicit_step span current =
-      if check_proof_span span then fail "rejected_proof" "completion cannot invoke Sledgehammer"
-      else ensure_real (execute "completion" current span);
+      let
+        val _ = leave_blocks current;
+        val _ = if check_proof_span span then fail "rejected_proof" "completion cannot invoke Sledgehammer" else ();
+        val next = ensure_real (execute "completion" current span);
+        val _ = if member (op =) ["obtain", "consider"] (command_name span) then enter_obtain current next else ();
+      in next end;
     fun explicit_proof state source = fold explicit_step (spans state source) state;
 
     (* Only failures inside the generated fragment are repairable here.
-       The diagnostic state is never used as the next execution boundary. *)
-    fun local_proof saved source =
+       The diagnostic state is never used as the next execution boundary.
+       The result also says whether the fragment ends with a claim that the Sketch's own proof can prove. *)
+    fun local_proof saved source has_own_proof =
       let
         fun feedback current span =
           if capture_site then
             patch_feedback := SOME (elem "completion_feedback" []
-              (command_fields span @ the_default [] (try proof_state_fields current)))
+              (command_fields span @ state_fields current))
           else ();
         (* Isabelle/ML refuses to compile catch-all handlers. Capture the failure,
            record where it happened, and raise it again unchanged. *)
@@ -891,10 +980,17 @@ fun run driver_theory request_file result_file =
         fun step span current = reporting current span (explicit_step span) current;
         val commands = reporting saved [] (spans saved) source;
         val next = fold step commands saved;
+        val open_levels = Toplevel.proof_level next - Toplevel.proof_level saved;
       in
-        if closes_obligation saved next then next
-        else (feedback next [];
-              fail "incomplete_obligation" "completion did not close the selected obligation")
+        if closes_obligation saved next then (next, false)
+        else if proves_goal saved then
+          (feedback next [];
+           fail "incomplete_obligation" "completion did not close the selected obligation")
+        else if open_levels = 0 then (next, false)
+        else if open_levels = 1 andalso has_own_proof andalso proves_goal next then (next, true)
+        else
+          (feedback next [];
+           fail "incomplete_obligation" "completion left a claim or a block of its own open")
       end;
     fun complete opened source =
       (case optional_child nodes "completion_prefix" of
@@ -905,9 +1001,12 @@ fun run driver_theory request_file result_file =
             val saved = explicit_proof opened before_text;
             val _ = if Toplevel.is_proof saved then ()
                     else fail "incomplete_proof" "completion prefix does not leave an open obligation";
-            val next = local_proof saved source;
-            val suffix = value nodes "completion_suffix";
-          in search_steps (spans next suffix) (next, [before_text ^ "\n", source ^ "\n"]) end);
+            val own_proof = the_default "" (Option.map XML.content_of (optional_child nodes "completion_own_proof"));
+            val (next, claim_is_open) = local_proof saved source (own_proof <> "");
+            (* The suffix begins with that proof. *)
+            val suffix = spans next (value nodes "completion_suffix");
+            val rest = if claim_is_open then suffix else drop (length (spans next own_proof)) suffix;
+          in search_steps rest (next, [before_text ^ "\n", source ^ "\n"]) end);
     fun work () =
       let
         val prefix = value nodes "prefix";

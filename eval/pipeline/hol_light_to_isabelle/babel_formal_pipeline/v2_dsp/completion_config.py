@@ -9,7 +9,7 @@ DEFAULT_PROFILE = "eval/configs/inference/qwen4_completion.example.json"
 
 def add_completion_arguments(parser, *, standalone=False):
     parser.add_argument("--proof-completion", action="store_true",
-                        help="Attempt proof completion after native timeouts (default model: local Qwen4 xhigh)")
+                        help="Let a model go on after a timeout or a rejected Sketch step (default: local Qwen4 xhigh)")
     flags = ["--completion-llm-config"]
     if standalone:
         flags.append("--llm-config")
@@ -31,7 +31,7 @@ def resolve_completion(args, sketch=None, *, dry_run=False):
             raise ValueError("provide a completion JSON profile when running standalone Prove")
         llm = sketch
     else:
-        llm = resolve_model_config(profile or DEFAULT_PROFILE, default_effort="high", dry_run=dry_run)
+        llm = resolve_model_config(profile or DEFAULT_PROFILE, dry_run=dry_run)
     if llm.backend == "vllm":
         if not dry_run and llm.server_info is None:
             raise ValueError(f"Missing local completion manifest {llm.server_manifest}. "

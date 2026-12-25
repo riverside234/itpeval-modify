@@ -40,8 +40,7 @@ def generate_drafts(*, input_path: str = DEFAULT_INPUT, output_path: str | None 
         raise ValueError("no matching parsed V2 records")
     config = resolve_model_config(
         llm_config, model=model, reasoning_effort=reasoning_effort,
-        max_output_tokens=max_output_tokens, default_effort="high",
-        dry_run=dry_run)
+        max_output_tokens=max_output_tokens, dry_run=dry_run)
     output_path = output_path_for_profile(output_path, reference_default(default_output, records), config)
     if dry_run:
         prompt = builder(records[0])

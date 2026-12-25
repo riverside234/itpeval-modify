@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import key, read_jsonl, repo_path, write_jsonl
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.extract_hol_light import extract_records
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.generate_sketch import _generate_async
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import proof_completion_summary
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search import NativeFailure
 from eval.pipeline.hol_light_to_isabelle.context_helpers.diagnostics import diagnostic_excerpt, failure_detail
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp import completion_config
@@ -25,7 +26,7 @@ from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_l
 from eval.sampled_evaluation import run as runner
 from inference.fixtures import fake_vllm
 from eval.sampled_evaluation.failure_report import write_failure_report
-from eval.sampled_evaluation.summary_report import write_report
+from eval.sampled_evaluation.summary_report import _completion, _targets, write_report
 
 NATIVE = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp"
 WORKFLOW = "eval.pipeline.hol_light_to_isabelle.context_helpers.workflow"
@@ -444,7 +445,7 @@ class SampledEvaluationTests(unittest.TestCase):
                     if options.get("capture_completion_site"):
                         result["completion_site"] = {
                             "command": "sledgehammer", "line": "3", "goals": ["True"],
-                            "assumptions": ["P"], "chained_facts": [],
+                            "local_facts": ["h1: P"], "chained_facts": [],
                             "proof_before": "proof -\n show True", "proof_after": "\nqed",
                         }
                     return result
@@ -466,26 +467,26 @@ class SampledEvaluationTests(unittest.TestCase):
         @asynccontextmanager
         async def api(config):
             async def generate(*, system_prompt, user_prompt):
-                if "REJECTED LOCAL PROOF" in user_prompt:
+                if "TASK: CORRECT THE REJECTED REPLACEMENT" in user_prompt:
                     activity["feedback_repair"] += 1
-                    self.assertIn("REJECTED LOCAL PROOF\nusing h by assumption", user_prompt)
+                    self.assertIn("REJECTED REPLACEMENT OF THE STEP\n~~~\nusing h by assumption", user_prompt)
                     self.assertNotIn("PRIVATE_THINKING", user_prompt)
                     self.assertIn("Undefined fact h", user_prompt)
                     # Exercise full fallback on the first run, then success on the staged run.
                     return "using h by assumption" if activity["feedback_repair"] == 1 else "by simp"
-                if "EXACT COMMAND TO REPLACE" in user_prompt:
+                if "TASK: REPLACE THE STEP" in user_prompt:
                     activity["local"] += 1
-                    self.assertIn("OPEN ISABELLE SUBGOALS AT THE REPLACEMENT BOUNDARY\nTrue", user_prompt)
-                    self.assertIn("NATIVE FAILURE PHASE\nhammer_timeout", user_prompt)
-                    self.assertIn("GOAL REPORTED DURING NATIVE SEARCH (diagnostic)\nP", user_prompt)
-                    self.assertIn("Earlier using and unfolding commands have already run", user_prompt)
+                    self.assertIn("GOALS OF THE STEP\n~~~\nTrue", user_prompt)
+                    self.assertIn("STEP TO REPLACE (line 3 of the sketch)\n~~~\nsledgehammer", user_prompt)
+                    self.assertIn("h1: P", user_prompt)
                     return "<think>PRIVATE_THINKING</think>using h by assumption"
-                if "LOCAL COMPLETION DIAGNOSTIC" in user_prompt:
+                if "TASK: WRITE THE WHOLE PROOF" in user_prompt:
                     activity["full"] += 1
                     self.assertIn("Undefined fact h", user_prompt)
-                    self.assertIn("OPEN SUBGOALS IN THE FAILED SKETCH (diagnostic)\nTrue", user_prompt)
-                    self.assertIn("FAILED SKETCH COMMAND AT LINE 3\nsledgehammer", user_prompt)
-                    self.assertNotIn("EXACT COMMAND TO REPLACE", user_prompt)
+                    self.assertIn("GOALS OF THE FAILED STEP\n~~~\nTrue", user_prompt)
+                    self.assertIn("FAILED STEP AND REST OF THE SKETCH (from line 3 of the sketch)\n~~~\nsledgehammer",
+                                  user_prompt)
+                    self.assertNotIn("STEP TO REPLACE", user_prompt)
                 else:
                     activity["sketch"] += 1
                 return "by simp"
@@ -583,6 +584,35 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertIn("after sketch line 31", verification)
         self.assertIn("HTTP 429 (rate limit or quota)", verification)
         self.assertNotIn("Angles.thy", verification)
+
+    def test_reports_keep_rejected_steps_apart_from_timeouts(self):
+        def outcome(name, trigger, *attempts):
+            verified = attempts[-1][2] == "verified"
+            return {"target": ["hundred-theorems", 1, "topic", name], "verified": verified,
+                    "failure_category": None if verified else "sketch_step_failure",
+                    "failure_detail": {"stage": "prove", "reason": "bad"},
+                    "proof_completion": {"trigger": trigger, "verified": verified, "attempts": [
+                        {"trigger": cause, "scope": scope, "status": status, "sketch_line": "7"}
+                        for cause, scope, status in attempts]}}
+
+        rows = [outcome("a", "hammer_timeout", ("hammer_timeout", "local", "verified")),
+                outcome("b", "hammer_timeout", ("hammer_timeout", "local", "local_closed"),
+                        ("rejected_step", "local", "failed")),
+                outcome("c", "rejected_step", ("rejected_step", "local", "local_closed"),
+                        ("target_timeout", "full", "verified"))]
+        summary = {"proof_completion": proof_completion_summary(rows), "verified": 2, "completion_timeout_s": 900,
+                   "feedback_repair_enabled": True}
+        text = "\n".join([*_completion(summary, rows), *_targets(rows)])
+        for line in ("verified **1/2** Sketches that stopped at a timeout", "`hammer_timeout` recovered 1/2",
+                     "verified **1/1** Sketches that stopped at a rejected step",
+                     "| Timeout | Local | 2 | 1 | 1 | 0 |", "| Timeout | Full | 1 | 0 | 1 | 0 |",
+                     "| Rejected step | Local | 2 | 1 | 0 | 1 |", "| `topic/a` | — | Pass (local) |",
+                     "| `topic/c` | — | Pass (full after a rejected step) |"):
+            self.assertIn(line, text)
+        self.assertNotIn("`rejected_step` recovered", text)
+        path = self.work / "failure" / "causes.md"
+        write_failure_report(path, output=self.work, total=3, outcomes=rows)
+        self.assertIn("**Local** at line 7 after `rejected_step` failed", path.read_text(encoding="utf-8"))
 
     def test_failure_report_distinguishes_the_original_timeout_and_repair_diagnostics(self):
         path = self.work / "failure" / "review.md"

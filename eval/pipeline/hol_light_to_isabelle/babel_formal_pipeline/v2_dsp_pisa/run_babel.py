@@ -51,7 +51,7 @@ def main(*, expected_source="babel-formal", results_dir=RESULTS_DIR) -> None:
         parser.error("no matching input targets")
     llm = resolve_model_config(args.sketch_llm_config, model=args.sketch_model,
         reasoning_effort=args.sketch_reasoning_effort, max_output_tokens=args.max_output_tokens,
-        default_effort="high", dry_run=args.dry_run)
+        dry_run=args.dry_run)
     for attr, filename in (("dsp_output", "inputs.jsonl"), ("sketch_output", "sketches.jsonl"),
                            ("prove_output", "prove.jsonl"), ("output", "verified.jsonl")):
         setattr(args, attr, output_path(getattr(args, attr), results_dir=results_dir,

@@ -259,7 +259,7 @@ override names.
 | API | Qwen | Generate the API Draft first; select Qwen for Sketch |
 | Qwen | API | Use the saved Qwen Draft; omit the Sketch profile |
 
-The default API settings are GPT-6.1 Terra, high reasoning for Draft and
+The default API settings are GPT-6.1 Terra, medium reasoning for Draft and
 Sketch, and 16,000 output tokens. The API branch keeps Responses input and
 reasoning parameters. The Qwen branch uses Chat Completions and
 `chat_template_kwargs`; GPT's `high` effort is rejected for Qwen.

@@ -374,10 +374,13 @@ def read_result(path: Path, request: dict, *, returncode: int) -> dict:
             "line": original_line(line) if site is not None else line,
             "command": node.findtext("command", ""),
             **{name: [item.text or "" for item in node.findall(f"{name}/item")]
-               for name in ("goals", "assumptions", "chained_facts")},
+               for name in ("goals", "chained_facts", "open_types", "variables", "local_facts", "library_facts")},
         }
         if site is not None:
-            snapshot.update({name: site.findtext(name, "") for name in ("proof_before", "proof_after")})
+            # A rejected step is either the whole proof of a goal or a command of a block. If the command states
+            # a claim, own_proof is the proof that the Sketch has for it.
+            snapshot.update({name: site.findtext(name, "")
+                             for name in ("step_kind", "proof_before", "own_proof", "proof_after")})
             result["completion_site"] = snapshot
         elif returncode == 0:
             result["completion_feedback"] = snapshot
@@ -541,12 +544,17 @@ class NativeSearch:
                    "capture_completion_site": str(capture_completion_site).lower(),
                    "hammer_timeout_s": str(self.config.hammer_timeout_s),
                    "preplay_timeout_s": str(self.config.preplay_timeout_s),
-                   "remaining_s": str(max(0.001, deadline - time.monotonic()))}
+                   "remaining_s": str(max(0.001, deadline - time.monotonic())),
+                   # The worker starts later than this request. It ends by itself before the job is stopped.
+                   "expires_at": str(time.time() + deadline - time.monotonic())}
         if action == "inspect_facts":
             request["fact_names"] = list(fact_names)
         if completion_site is not None:
             request["completion_prefix"] = completion_site["proof_before"]
-            request["completion_suffix"] = completion_site["proof_after"]
+            own_proof = completion_site.get("own_proof", "")
+            request["completion_suffix"] = own_proof + completion_site["proof_after"]
+            if own_proof:
+                request["completion_own_proof"] = own_proof
             if capture_completion_site:
                 line = int(completion_site.get("line") or 1)
                 request["suffix_line_offset"] = str(line - 1 + completion_site.get("command", "").count("\n"))

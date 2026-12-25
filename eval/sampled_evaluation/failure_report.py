@@ -29,20 +29,28 @@ PROOF_PHASES = {
     "target": "target closure",
 }
 
+# What the experiments without a Sketch ask for instead.
+ANSWERS = {"atp": "Proof", "itpeval-statement": "Translation"}
 
-def target_label(target, detail):
+
+def answer_name(arm):
+    return ANSWERS.get(arm, "Sketch")
+
+
+def target_label(target, detail, answer="Sketch"):
     _, _, topic, theorem = target
     label = "`" + escape(f"{topic}/{theorem}", quote=False) + "`"
     if detail.get("line"):
-        label += f" (sketch line {detail['line']})"
+        label += f" ({answer.lower()} line {detail['line']})"
     elif detail.get("preceding_line"):
-        label += f" (after sketch line {detail['preceding_line']})"
+        label += f" (after {answer.lower()} line {detail['preceding_line']})"
     return label
 
 
 def category_of(row):
     detail = row.get("failure_detail") or {}
-    return detail.get("timeout_kind") or row.get("failure_category") or "unspecified"
+    category = detail.get("timeout_kind") or row.get("failure_category") or "unspecified"
+    return category.replace("sketch", answer_name(row.get("arm")).lower())
 
 
 def _diagnostic(value):
@@ -69,6 +77,8 @@ def _attempt_lines(completion):
         location = ""
         if attempt["scope"] != "full" and attempt.get("sketch_line"):
             location = f" at line {attempt['sketch_line']}"
+            if attempt.get("trigger") not in {None, completion.get("trigger")}:
+                location += f" after `{attempt['trigger']}`"
         status = attempt.get("status", "unknown")
         if status == "local_closed":
             status = f"closed the gap and advanced to line {attempt.get('next_sketch_line', '?')}"
@@ -98,7 +108,7 @@ def write_failure_report(path, *, output, total, outcomes, inspect_only=False, e
             if row.get("verified"):
                 continue
             detail = row.get("failure_detail") or {}
-            stage = STAGES.get(detail.get("stage"), "Evaluation")
+            stage = STAGES.get(detail.get("stage"), "Evaluation").replace("Sketch", answer_name(row.get("arm")))
             phase = PROOF_PHASES.get(row.get("failed_phase"))
             if detail.get("stage") == "prove" and phase:
                 stage = f"{stage} ({phase})"
@@ -118,12 +128,13 @@ def write_failure_report(path, *, output, total, outcomes, inspect_only=False, e
                     lines += [_diagnostic(reason), ""]
                     for row in affected:
                         detail = row.get("failure_detail") or {}
-                        label = target_label(row["target"], detail)
+                        answer = answer_name(row.get("arm"))
+                        label = target_label(row["target"], detail, answer)
                         reused = " · reused result" if row.get("proof_reused_from") else ""
                         lines.append(f"- {label}{reused}")
                         if detail.get("sketch_excerpt"):
                             snippet = escape(detail["sketch_excerpt"], quote=False)
-                            description = "Sketch" if detail.get("line") else "Preceding Sketch command"
+                            description = answer if detail.get("line") else f"Preceding {answer} command"
                             lines.append(f"  - {description} <code>{snippet}</code>")
                         if detail.get("goal"):
                             lines.append(f"  - Open goal <code>{escape(detail['goal'], quote=False)}</code>")

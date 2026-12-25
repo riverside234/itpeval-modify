@@ -25,6 +25,7 @@ class Dataset:
     prompt_version: str
     load_topic: Callable[[int], babel_data.AlignedTopic] | None = None
     sketch_source: str = MODE
+    read_answer: Callable[[str], str] | None = None  # For an answer that is more than the Sketch itself.
 
 
 DATASETS = {

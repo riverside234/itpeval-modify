@@ -26,9 +26,8 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import contex
 from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DATASETS
 from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import BUNDLE_FIELD
 
-from .draft import draft_arm
 from .reuse import rows, sibling_samples
-from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, ITPEVAL_ARM, MODELS, results_folder
+from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, MODELS, experiment_arm, results_folder
 
 DEFAULT_DIR = "eval-res/failure"
 STATEMENT_FIELDS = ("isabelle_statement", "isabelle_proof_prefix", "hol_light_statement")
@@ -103,9 +102,8 @@ def diagnostic(record, outcome=None, earlier=()):
 def run_results(*, dataset, count, seed, experiment="sketch", model=DEFAULT_DRAFT_MODEL):
     """The verified.jsonl of the run that these options of eval.sampled_evaluation.run started."""
     context = context_arm(mode="expand", native=False, cross_file=False)
-    arm = {"sketch": context, "draft": draft_arm(context), "itpeval": ITPEVAL_ARM}[experiment]
     return repo_path(Path(DATASETS[dataset].results_dir) / "context_helpers" / "sampled" / f"n{count}-seed-{seed}"
-                     / results_folder(arm, model) / "verified.jsonl")
+                     / results_folder(experiment_arm(experiment, context), model) / "verified.jsonl")
 
 
 def sample_info(verified):

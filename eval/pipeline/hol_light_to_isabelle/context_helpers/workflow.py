@@ -140,7 +140,7 @@ def check_native(prepared, *, arm, config, plan, output, sample_cache=None):
     return (backend, factory), setup_s
 
 
-def export_selected(prepared, helper_config, dataset):
+def export_selected(prepared, dataset, *, max_prompt_chars, show_requests=False):
     exported, reports, blocked = [], [], {}
     for raw, report, _ in prepared:
         try:
@@ -149,9 +149,11 @@ def export_selected(prepared, helper_config, dataset):
             row = export_record(raw, expected_source=dataset.source, sketch_source=dataset.sketch_source)
             prompt = dataset.prompt(row)
             report["prompt_chars"] = len(prompt.system_prompt) + len(prompt.user_prompt)
-            if report["prompt_chars"] > helper_config.max_prompt_chars:
+            if max_prompt_chars is not None and report["prompt_chars"] > max_prompt_chars:
                 raise SelectionFailure("prompt_context_overflow", "whole sketch prompt exceeds max_prompt_chars")
             report["prompt_sha256"] = prompt_hash(prompt.system_prompt, prompt.user_prompt)
+            if show_requests:
+                report.update(system=prompt.system_prompt, user=prompt.user_prompt)
         except ValueError as exc:
             mark_failure(report, getattr(exc, "category", "input_error"), exc)
             blocked[key(raw)] = {"failure_category": report["failure_category"], "error": report["error"]}
@@ -278,10 +280,11 @@ def compare_arms(root, *, proof_completion=False):
 
 def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect_only,
                    native_config=None, llm=None, parallel=None, resume=True, sketch_concurrency=1,
-                   overlap=False, proof_completion=False, completion=None, sample_cache=None, draft=None):
+                   overlap=False, proof_completion=False, completion=None, sample_cache=None, stage=None):
     """Prepare the contexts, generate the Sketches and check them.
 
-    With a Draft stage, the Sketch requests hold its mathematical Drafts in place of the HOL Light text.
+    The stage of a comparison experiment runs after the context checks, which all experiments share. It hands
+    the targets on with its own inputs, and brings its own prompt and its own way to check an answer.
     """
     if not records:
         raise ValueError("no matching extraction records")
@@ -293,7 +296,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         # Sampled comparisons own all their files, including inputs and Sketch history.
         output = proof_output
     dataset = dataset_for(records[0])
-    sketch, label = (dataset, arm) if draft is None else (draft.dataset, draft.arm)
+    sketch, label = (dataset, arm) if stage is None else (stage.dataset, stage.arm)
     require_source(records, dataset.source)
     if any(row.get("pipeline") or row.get("metadata", {}).get("context_experiment")
            or has_dependency_context(row) or BUNDLE_FIELD in row for row in records):
@@ -314,9 +317,13 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         plan = plan_parallel(native_config, **parallel)
         prepared_native, setup_s = check_native(
             prepared, arm=arm, config=native_config, plan=plan, output=output, sample_cache=sample_cache)
-    if draft is not None:
-        draft.run(prepared)
-    exported, reports, blocked = export_selected(prepared, helper_config, sketch)
+    if stage is not None:
+        stage.run(prepared)
+        if prepared_native is not None:
+            prepared_native = prepared_native[0], stage.checks(prepared_native[1])
+    exported, reports, blocked = export_selected(
+        prepared, sketch, max_prompt_chars=helper_config.max_prompt_chars if stage is None else stage.max_prompt_chars,
+        show_requests=inspect_only and stage is not None)
     write_jsonl(output / ("inspection.jsonl" if inspect_only else "selection.jsonl"), reports)
     summary = {"version": VERSION, "dataset": dataset.source, "arm": label, "inspect_only": inspect_only,
                "targets": len(records),
@@ -324,8 +331,8 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
                    failure["failure_category"] for failure in blocked.values())), "native_setup_s": setup_s}
     if plan is not None:
         summary["context_parallelism"] = plan.metadata()
-    if mode == "expand":
-        expansions = [report.get("source_helper_expansion", {}) for report in reports]
+    expansions = [report["source_helper_expansion"] for report in reports if "source_helper_expansion" in report]
+    if expansions:
         summary.update(targets_with_source_helpers=sum(bool(item.get("included")) for item in expansions),
                        source_helpers=sum(len(item.get("included", ())) for item in expansions))
     if inspect_only:
@@ -348,7 +355,8 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         input_path=str(inputs), output_path=str(sketches), samples=1, resume=resume,
         keep_rejections=sample_cache is not None,
         llm_config=llm, blocked_targets=blocked, sketch_source=sketch.sketch_source, expected_source=dataset.source,
-        prompt_builder=sketch.prompt, prompt_version=sketch.prompt_version, concurrency=sketch_concurrency)
+        prompt_builder=sketch.prompt, prompt_version=sketch.prompt_version, read_answer=sketch.read_answer,
+        concurrency=sketch_concurrency)
     overlapping = overlap and llm.backend == "api" and prepared_native is not None
     if overlapping:
         written, results, proof_plan = generate_and_prove(
@@ -440,7 +448,7 @@ def main():
         input_paths = [args.records, args.config, args.llm_config, args.helper_config, args.completion_llm_config]
         if any(repo_path(path).is_relative_to(output) for path in input_paths if path):
             raise ValueError("keep input records and configurations outside the experiment arm directory")
-        llm = None if args.inspect_only else resolve_model_config(args.llm_config, default_effort="high")
+        llm = None if args.inspect_only else resolve_model_config(args.llm_config)
         completion = None if args.inspect_only else resolve_completion(args, llm)
         summary = run_experiment(records, output=output, arm=arm, helper_config=helper_config,
             dataset_root=args.dataset_root, inspect_only=args.inspect_only,

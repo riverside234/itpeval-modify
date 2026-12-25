@@ -92,20 +92,30 @@ def build_draft_prompt(direct: Prompt) -> Prompt:
     return Prompt(SYSTEM_PROMPT, material + DRAFT_CLOSING, DRAFT_PROMPT_VERSION)
 
 
+def without_helper_proofs(row, arm):
+    """The same target for an experiment whose last request does not show the HOL Light helper proofs."""
+    experiment = {**row["metadata"]["context_experiment"], "arm": arm}
+    experiment.pop(BUNDLE_DIGEST, None)
+    return {**{name: value for name, value in row.items() if name != BUNDLE_FIELD},
+            "metadata": {**row["metadata"], "context_experiment": experiment}}
+
+
 class DraftStage:
     """Run between the context check and the Sketch stage, and hand the targets on as Draft-based inputs."""
+
+    read_draft = staticmethod(normalize_visible_content)
 
     def __init__(self, source, arm, *, llm, concurrency, folders, output, max_prompt_chars):
         self.source = source  # The dataset with its direct Sketch prompt.
         self.dataset = DRAFT_SKETCH[source.source]
         self.arm = draft_arm(arm)
-        self.limit = max_prompt_chars
+        self.max_prompt_chars = max_prompt_chars
         self.options = {"llm": llm, "concurrency": concurrency, "folders": folders, "output": output}
 
     def prompt(self, row):
         record = export_record(row, expected_source=self.source.source, sketch_source=MODE)
         prompt = build_draft_prompt(self.source.prompt(record))
-        if len(prompt.system_prompt) + len(prompt.user_prompt) > self.limit:
+        if len(prompt.system_prompt) + len(prompt.user_prompt) > self.max_prompt_chars:
             raise SelectionFailure("prompt_context_overflow", "whole Draft prompt exceeds max_prompt_chars")
         return prompt
 
@@ -132,18 +142,18 @@ class DraftStage:
                 if answer["error"]:
                     mark_failure(report, answer["response"].get("failure_category", "draft_error"), answer["error"])
                     report["failed_stage"] = "draft"
-                row.update(draft=normalize_visible_content(answer["answer"]), draft_error=answer["error"],
+                row.update(draft=self.read_draft(answer["answer"]), draft_error=answer["error"],
                            draft_model=answer["model"], draft_response=answer["response"],
                            draft_prompt_version=answer["prompt_version"], draft_prompt_sha256=answer["prompt_sha256"],
                            draft_fingerprint=answer["fingerprint"], draft_generated_at=answer["generated_at"])
             prepared[i] = row, report, selection
 
     def sketch_input(self, row):
-        """The same target without the helper proofs, which only the Draft request shows."""
-        experiment = {**row["metadata"]["context_experiment"], "arm": self.arm}
-        experiment.pop(BUNDLE_DIGEST, None)
-        return {**{name: value for name, value in row.items() if name != BUNDLE_FIELD},
-                "metadata": {**row["metadata"], "context_experiment": experiment}}
+        return without_helper_proofs(row, self.arm)  # Only the Draft request shows them.
+
+    def checks(self, factory):
+        """The Isabelle worker for the Sketches. This one searches as in the pipeline."""
+        return factory
 
 
 def draft_arm(arm):

@@ -44,7 +44,7 @@ def main() -> None:
     llm_config = resolve_model_config(
         args.sketch_llm_config, model=args.sketch_model,
         reasoning_effort=args.sketch_reasoning_effort, max_output_tokens=args.max_output_tokens,
-        default_effort="high", dry_run=args.dry_run)
+        dry_run=args.dry_run)
     filters = dict(topic=args.topic, target_key=args.target_key, limit=args.limit)
     records = latest_records(args.drafts, **filters)
     require_source(records, SOURCE)

@@ -51,6 +51,29 @@ fun fact_hints proof =
       (if has "scaleR" andalso has "norm" then ["norm_scaleR"] else []);
   in filter (can (Proof_Context.get_thms ctxt)) wanted end;
 
+(* Facts to show to a model for the first subgoal: the closest rules and equations, and the first facts of
+   Isabelle's relevance filter. The original proofs of five theories cite 742 library facts in 367 steps.
+   Such a list of 40 has 46 percent of them, and at least one in 64 percent of the steps. Apart from
+   definitions, what Isabelle keeps from Sledgehammer is of no use to a reader either. *)
+fun close_facts library own proof =
+  let
+    val {context = ctxt, facts = chained, goal} = Proof.goal proof;
+    val (_, hyps, concl) = ATP_Util.strip_subgoal goal 1 ctxt;
+    val all = Sledgehammer_Fact.nearly_all_facts_of_context ctxt false Sledgehammer_Fact.no_fact_override
+      chained hyps concl;
+    val usual = Termtab.make_set (map (Thm.full_prop_of o #2) all);
+    val known = Termtab.make_set own;
+    val params = Sledgehammer_Commands.default_params (Proof_Context.theory_of ctxt) [];
+    val relevant = Sledgehammer_MePo.mepo_suggested_facts ctxt params 60 NONE hyps concl all
+      |> map (fn ((name, _), thm) => (name, Thm.full_prop_of thm));
+    val (rules, equations) = DSP_Rules.closest_facts ctxt library proof;
+    fun suitable (name, prop) =
+      (String.isSuffix "_def" name orelse Termtab.defined usual prop) andalso
+      not (Termtab.defined known prop) andalso
+      not (String.isPrefix Symbol.open_ name) andalso size_of_term prop <= 80;
+    fun first n = take n o distinct (op aconv o apply2 #2) o filter suitable;
+  in distinct (op aconv o apply2 #2) (first 5 rules @ first 10 equations @ first 25 relevant) end;
+
 (* The command in "cvc5: Try this: by (metis foo) (12 ms)", which reports a proof that
    Isabelle has replayed. The line of a failed or timed-out replay ends in another way. *)
 fun replayed_command message =

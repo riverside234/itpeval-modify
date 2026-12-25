@@ -149,7 +149,7 @@ class ExpansionWorkflowTests(unittest.TestCase):
     def test_prompt_guard_retains_a_target_when_even_masked_context_overflows(self):
         settings = ContextConfig(max_prompt_chars=256)
         prepared = prepare_records([self.babel], settings, arm="expand", dataset_root=DATASET_ROOT)
-        rows, reports, blocked = export_selected(prepared, settings, dataset_for(self.babel))
+        rows, reports, blocked = export_selected(prepared, dataset_for(self.babel), max_prompt_chars=settings.max_prompt_chars)
         self.assertEqual(1, len(blocked))
         self.assertEqual("prompt_context_overflow", rows[0]["failure_category"])
         self.assertEqual(0, reports[0]["source_helper_expansion"]["support_chars"])

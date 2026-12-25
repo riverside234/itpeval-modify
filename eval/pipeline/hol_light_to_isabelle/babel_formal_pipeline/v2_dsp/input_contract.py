@@ -233,6 +233,10 @@ def save_results(path, records: list[dict], *, mode: str, preserve_unselected=Fa
     return summary
 
 
+# What starts the prover, other than a timeout. Reports keep the two apart.
+REJECTED_STEP = "rejected_step"
+
+
 def proof_completion_summary(records: list[dict]) -> dict:
     by_trigger = {}
     repairs = {"attempted": 0, "closed": 0}

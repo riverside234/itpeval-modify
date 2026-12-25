@@ -141,6 +141,17 @@ class NativeSearchTests(unittest.TestCase):
         self.assertEqual(after, request["completion_suffix"])
         self.assertEqual("true", request["capture_completion_site"])
         self.assertEqual("3", request["suffix_line_offset"])
+        self.assertNotIn("completion_own_proof", request)
+        # The Sketch's own proof of a rejected claim comes first in the rest. The worker keeps or drops it.
+        with patch.object(native, "infrastructure", return_value=(self.path, "Prepared")), patch.object(
+                native, "run_build", return_value=0), patch.object(native, "encode_symbols", side_effect=lambda text: text), patch(
+                "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search.read_result", return_value={"success": True}):
+            native.request(record, "have h: P", action="complete", heuristics=(), directory=self.path / "claim",
+                           deadline=time.monotonic() + 30, capture_completion_site=True,
+                           completion_site={**site, "line": "4", "command": "have h:\n 0", "own_proof": "\n by simp"})
+        request = json.loads((self.path / "claim" / "input.json").read_text(encoding="utf-8"))
+        self.assertEqual(("\n by simp" + after, "\n by simp", "4"), tuple(request[name] for name in (
+            "completion_suffix", "completion_own_proof", "suffix_line_offset")))
         with self.assertRaises(ValueError):
             native.request(record, "by simp", action="complete", heuristics=(), directory=directory,
                            deadline=time.monotonic() + 30, capture_completion_site=True)
@@ -157,15 +168,17 @@ class NativeSearchTests(unittest.TestCase):
         site = ET.SubElement(root, "completion_site")
         ET.SubElement(site, "line").text = "7"
         ET.SubElement(site, "proof_before").text = "proof -\n show True"
+        ET.SubElement(site, "step_kind").text = "command"
+        ET.SubElement(site, "own_proof").text = " by simp"
         ET.SubElement(ET.SubElement(site, "goals"), "item").text = "True"
         ET.ElementTree(root).write(path, encoding="utf-8")
         with self.assertRaises(NativeFailure):
             read_result(path, self.request, returncode=0)
         request = {**self.request, "capture_completion_site": "true"}
         result = read_result(path, request, returncode=0)["completion_site"]
-        self.assertEqual("7", result["line"])
+        self.assertEqual(("7", "command", " by simp"), (result["line"], result["step_kind"], result["own_proof"]))
         self.assertEqual(["True"], result["goals"])
-        self.assertEqual([], result["assumptions"])
+        self.assertEqual([], result["local_facts"])
 
     def test_feedback_requires_a_failed_local_patch_and_preserves_fragment_line_numbers(self):
         path = self.result(action="complete", success="false", target_closed="false")

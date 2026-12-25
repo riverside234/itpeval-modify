@@ -11,6 +11,7 @@ SKETCH_PROMPT_VERSION = "babel_formal_dsp_isabelle2026_draft_p13"
 
 # The rules are the same for every target. They belong in the system prompt, whose
 # text providers can cache, and the user prompt holds only the target's own material.
+# The prover of proof_completion.py gets the parts that do not depend on search.
 ISABELLE_OUTPUT_RULES = (
     "OUTPUT\n"
     "- Return only the Isabelle proof body that continues after the supplied proof prefix: no Markdown, "
@@ -33,7 +34,7 @@ ISABELLE_OUTPUT_RULES = (
     "qed"
 )
 
-ISABELLE_PROOF_REQUIREMENTS = (
+CHECKING_RULES = (
     "HOW THE PROOF IS CHECKED\n"
     "- Isabelle runs the proof from top to bottom and rejects it at the first step that fails. Search "
     "helps in two places only: at a gap, and at a by whose method does not close its goal. It uses the "
@@ -44,26 +45,34 @@ ISABELLE_PROOF_REQUIREMENTS = (
     "- One gap that stays open loses the whole proof, so prefer the shortest sound proof and make every "
     "gap easy: one small step from at most three facts that you could name. Split a larger step, but not "
     "one that a single method can do. Where a method is likely to work, write by with it instead of a "
-    "gap.\n"
-    "\n"
-    "CONTEXT, METHODS AND FACTS\n"
-    "- The oracle declaration and the Isabelle context are authoritative: keep their types, "
-    "quantifiers, hypotheses, locale parameters and notation. The declaration and the proof prefix have "
-    "already been executed. Assume only the oracle's hypotheses and those of its active locale.\n"
-    "- Cite only the supplied Isabelle facts, whose proofs are left out, facts proved in your text, and "
-    "library facts whose exact name and statement you know. If only the name of a fact is supplied, pass "
-    "it with using at a gap. Never cite the target itself or a later declaration. A notion that is not "
-    "defined here comes from an imported theory. A HOL Light name is not an Isabelle fact, and a "
-    "constant of the same name can mean something else.\n"
-    "- Use only methods of Isabelle/HOL, such as simp, auto, blast, fastforce, metis, linarith, "
-    "presburger, rule, intro, subst, cases and induction. linarith and presburger take no facts: pass "
-    "them with using. ring, field_simp, nlinarith and omega do not exist: use simp add: algebra_simps, "
-    "simp add: field_simps or presburger.\n"
-    "- Rewrite with definition theorems such as name_def, not with constant names. The rule method "
-    "resolves every chained fact with a premise, so chain only its premises. OF needs premises of "
-    "exactly the expected form. Instantiate by name, as in fact[where n=a], not by position. In a fact "
-    "that you proved, only the variables after for can be instantiated.\n"
-    "\n"
+    "gap."
+)
+
+
+def fact_rules(only_name):
+    """``only_name`` says what to do with a fact of which the prompt has the name but not the statement."""
+    return (
+        "CONTEXT, METHODS AND FACTS\n"
+        "- The oracle declaration and the Isabelle context are authoritative: keep their types, "
+        "quantifiers, hypotheses, locale parameters and notation. The declaration and the proof prefix have "
+        "already been executed. Assume only the oracle's hypotheses and those of its active locale.\n"
+        "- Cite only the supplied Isabelle facts, whose proofs are left out, facts proved in your text, and "
+        "library facts whose exact name and statement you know. If only the name of a fact is supplied, "
+        f"{only_name}. Never cite the target itself or a later declaration. A notion that is not "
+        "defined here comes from an imported theory. A HOL Light name is not an Isabelle fact, and a "
+        "constant of the same name can mean something else.\n"
+        "- Use only methods of Isabelle/HOL, such as simp, auto, blast, fastforce, metis, linarith, "
+        "presburger, rule, intro, subst, cases and induction. linarith and presburger take no facts: pass "
+        "them with using. ring, field_simp, nlinarith and omega do not exist: use simp add: algebra_simps, "
+        "simp add: field_simps or presburger.\n"
+        "- Rewrite with definition theorems such as name_def, not with constant names. The rule method "
+        "resolves every chained fact with a premise, so chain only its premises. OF needs premises of "
+        "exactly the expected form. Instantiate by name, as in fact[where n=a], not by position. In a fact "
+        "that you proved, only the variables after for can be instantiated."
+    )
+
+
+STATEMENT_RULES = (
     "STATEMENTS AND TYPES\n"
     "- Isabelle types each claim on its own; the same expression elsewhere does not fix its type. A "
     "claim whose type stays open says more than you mean and usually cannot be proved. Give a type to "
@@ -80,14 +89,17 @@ ISABELLE_PROOF_REQUIREMENTS = (
     "- let is expanded in every goal. Use define for a large expression, and pass its name_def fact "
     "where its value matters.\n"
     "- Put a sum, integral, function or if inside a larger expression in parentheses, as in "
-    "LINT x|M. (\\<Sum>i<n. f i x).\n"
-    "\n"
+    "LINT x|M. (\\<Sum>i<n. f i x)."
+)
+SEARCH_RULES = (
     "WHAT TO LEAVE TO SEARCH\n"
     "- Pass the facts that a gap needs, as far as you can name them. The target itself, a more general form "
     "of it and later theorems are not available: a gap for one of these fails, unless an earlier fact "
     "gives it.\n"
     "- Search rarely finds case splits, inductions or witnesses, and it is weak on sets, functions, sums, "
     "derivatives, integrals and limits. Do that part yourself:\n"
+)
+OWN_STEPS = (
     "  - Sets and functions: prove an equality or inclusion for an arbitrary element. Unfold the "
     "membership, and give the witness, as in rule image_eqI[where x=w] or exI[where x=w].\n"
     "  - Sums: apply the rule of the step, then prove its premises: sum.cong for equal terms, sum_mono for "
@@ -104,6 +116,8 @@ ISABELLE_PROOF_REQUIREMENTS = (
     "f_def g_def, or pass a fact that characterizes it. For a recursive function split every argument that "
     "its equations inspect."
 )
+ISABELLE_PROOF_REQUIREMENTS = "\n\n".join([
+    CHECKING_RULES, fact_rules("pass it with using at a gap"), STATEMENT_RULES, SEARCH_RULES + OWN_STEPS])
 
 
 def proof_state_rules(argument):

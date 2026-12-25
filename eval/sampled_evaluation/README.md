@@ -48,8 +48,7 @@ three stay the same. A saved sample that contains one of them is refused.
 
 ## Choose the model
 
-`--model` selects the API model for the Sketch, Draft and translation requests of
-any dataset and experiment.
+`--model` selects the API model for all requests of any dataset and experiment.
 
 | `--model` | Key in `eval/.env` | Profile |
 |---|---|---|
@@ -61,7 +60,11 @@ python -m eval.sampled_evaluation.run --dataset hundred-theorems --count 100 --s
   --workers 60 --sketch-concurrency 48 --model claude-sonnet-5-5
 ~~~
 
-- The thinking level is `high` for every model, and the prompts are the same.
+- The thinking level is `medium` for every model and experiment, and the prompts are
+  the same. For another level, add for example `"reasoning_effort": "high"` to a copy
+  of the profile and pass the copy with `--llm-config`. Its results replace those of
+  the default level, because the folders and reports are named after the model only.
+  Every report shows its level.
 - The same seed gives the same theorems for every model.
 - The default model writes to the folders and reports named below. Claude's have the
   suffix `-claude-sonnet-5-5`, such as `expand-claude-sonnet-5-5/`, so the results
@@ -118,25 +121,39 @@ without Isabelle.
 ## Comparison experiments
 
 `--experiment` replaces one part of the pipeline and leaves the rest of the
-command as it is. It needs `--dataset hundred-theorems`. Run the experiments one
-after another, because each of them uses all workers.
+command as it is. Every choice but the default needs `--dataset hundred-theorems`.
+Run the experiments one after another, because each of them uses all workers.
 
 ~~~bash
 RUN=(--dataset hundred-theorems --count 100 --seed 42 --workers 60 --sketch-concurrency 48)
 
 python -m eval.sampled_evaluation.run "${RUN[@]}"
 python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment draft
+python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment dsp
+python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment atp
 python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment itpeval
+python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment itpeval-statement
 ~~~
 
-| | `sketch` (default) | `draft` | `itpeval` |
-|---|---|---|---|
-| Steps | HOL Light proof → Sketch → search | HOL Light proof → mathematical Draft → Sketch → search | HOL Light proof → Isabelle theory |
-| Model requests per theorem | 1 | 2 | 1 |
-| Isabelle context | yes | yes | no |
-| Lemmas that the HOL Light proof uses | with their proofs, up to size limits | the same, in the Draft request | with their proofs, no limit, same file only |
-| A pass means | the reference theorem is proved | the reference theorem is proved | Isabelle accepts the theory that the model wrote |
-| Folder and report suffix | `expand` | `draft` | `itpeval` |
+| `--experiment` | Model requests per theorem | HOL Light proof | Isabelle statement | Isabelle context | Search at the gaps |
+|---|---|---|---|---|---|
+| `sketch` (default) | Sketch | yes | yes | yes | yes |
+| `draft` | mathematical Draft, then Sketch | for the Draft only | yes | yes | yes |
+| `dsp` | informal Draft, then Sketch | no | yes | no | yes |
+| `atp` | proof | no | yes | no | no |
+| `itpeval` | whole theory | yes | no | no | no |
+| `itpeval-statement` | proof | yes | yes | yes | no |
+
+The three columns after the requests say what the model sees. Isabelle always checks
+the answer in the original context of the theorem and against the reference
+statement, so a pass means that the reference theorem is proved. Only `itpeval` is
+different. A pass there means that Isabelle accepts the theory that the model wrote.
+
+Folders and reports are named after the experiment, and `expand` stands for the
+default. The runner refuses an option that an experiment doesn't use.
+`--proof-completion` works with `sketch` and `draft` only. `--inspect-only` writes the
+requests of `atp`, `itpeval` and `itpeval-statement` to `inspection.jsonl` in their
+folder without sending them.
 
 **The same seed gives the same theorems.** The sample depends only on the
 dataset, the count and the seed. The first experiment saves it in
@@ -149,9 +166,47 @@ The Draft request holds exactly the material of the default Sketch request and
 asks for a proof in numbered claims. The Sketch request then has the same
 Isabelle context, theorem and rules as by default, with the Draft in place of
 all HOL Light text. Context selection, search and checking don't change, and the
-two experiments reuse each other's context checks. `drafts.jsonl` holds the
+experiments reuse each other's context checks. `drafts.jsonl` holds the
 Drafts. A target whose Draft request fails counts as failed, and the next run
 repeats only that request. Add `--proof-completion` as usual.
+
+### Statement only: `atp` and `dsp`
+
+These two start from nothing but the Isabelle statement, so they measure what the
+HOL Light proof and the context contribute. **The model doesn't see the definitions of
+the theory file either.** Of the 325 statements, 224 use such a definition or stand in
+a locale, class or other context of their file. With seed 42 these are 61 of the first
+100 theorems and 124 of the first 180.
+
+`atp` sends the statement with this short prompt:
+
+> Prove this theorem in Isabelle/HOL. Return only the complete proof that follows the
+> statement, with no explanation. Do not use sorry or sledgehammer.
+
+Isabelle then runs the answer as it stands. Nothing searches for a proof or repairs
+one, so an answer with `sledgehammer` is refused like one with `sorry`. A single
+command may take a quarter of `target_timeout_s`, which is 5 minutes. ITPEval's own
+limit is 2 minutes for a whole theory.
+
+`dsp` is the original [Draft, Sketch, and Prove](https://arxiv.org/abs/2210.12283).
+The model writes an informal solution and then a Sketch of it with `sledgehammer` at
+the gaps, and the search of this pipeline closes them. Both requests are built as in
+the [DSP repository](https://github.com/albertqjiang/draft_sketch_prove): three of its
+20 examples, then the theorem in the same format. [dsp_examples.json](dsp_examples.json)
+holds the examples. Only these points differ:
+
+- DSP starts from an informal problem text. The theorems here have none, so the
+  Isabelle statement stands in its place.
+- The original model only continued a text. A chat model needs an instruction, so the
+  first lines come from the [version for chat models](https://github.com/wellecks/ntptutorial/tree/main/partII_dsp)
+  by one of the DSP authors. The Sketch request ends with one added sentence that asks
+  for the proof only.
+- The three examples are drawn at random for each theorem, but every run draws the
+  same three. DSP chooses them by subject (algebra or number theory) where the name
+  of the problem gives one. These theorems have no such label.
+- One example ended with an `end` too many, which is removed.
+- Each theorem gets one Draft and one Sketch, as in the other experiments. The DSP
+  paper reports 100 attempts per problem.
 
 ### ITPEval's direct translation
 
@@ -192,9 +247,20 @@ or Unicode symbols. A theory without any theorem fails.
 
 **A pass doesn't show that the theorem is the right one**, because ITPEval has no
 such check. `itpeval/verified.jsonl` holds each `isabelle_translation` beside the
-reference `isabelle_statement`, so that you can compare the two. In the other
-experiments Isabelle always checks the reference theorem itself.
-The export below keeps both.
+reference `isabelle_statement`, so that you can compare the two. The export below
+keeps both.
+
+### ITPEval with the given statement
+
+`itpeval-statement` closes this gap. Its request is that of `itpeval` with two more
+sections: the Isabelle context and the statement, with the same text as in the main
+experiment. The system prompt asks for the proof body after the given statement
+instead of the whole file. Everything else stays as in ITPEval: the HOL Light source,
+one request per theorem, and no search or repair.
+
+Isabelle runs the proof in the original context of the theorem, so the proof can use
+all libraries that the original theory imports, including the AFP. The limit for a
+single command and the refusal of `sledgehammer` are those of `atp`.
 
 ## Export a run
 
@@ -209,6 +275,8 @@ Add the `--dataset`, `--experiment` and `--model` of the run if they differ from
 the defaults (`hundred-theorems`, `sketch`, `gpt-6.1-terra`). For any other run,
 such as one with `--proof-completion`, give its file with `--verified FILE`. A
 warning says when the run has not finished. `--failed-only` leaves out the passes.
+The proofs of `atp` and `itpeval-statement` are in the field `isabelle_sketch`, like
+the Sketches of the other experiments.
 
 After `--count 100`, a run with `--count 180` and the same seed holds all 180
 results, so export only that one. Targets that were already in a smaller sample
@@ -294,13 +362,17 @@ python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50 --proof-completi
   A local **Sketch** profile needs `--sketch-concurrency 1` and uses staged
   scheduling.
 
-Each timed-out block gets a local attempt. A rejection by Isabelle or the
+The prover starts after a timeout, and also when Isabelle rejects a step of the
+Sketch. The run summary reports the two separately: how many Sketches of each
+kind the prover completed, and what its attempts achieved.
+
+Each timed-out block or rejected step gets a local attempt. A rejection by Isabelle or the
 safety guard allows one Feedback Repair with the rejected code and diagnostic. Checked
 local progress is preserved across subsequent gaps. A full proof attempt
-remains available. All attempts, queueing and checks share
-`proof_completion_timeout_s` (300 seconds by default). If many simultaneous
-timeouts exhaust the budget waiting for the GPU, reduce the number of
-workers or increase that budget. Set `feedback_repair_enabled` to `false`
+remains available. All attempts and checks on a theorem share
+`proof_completion_timeout_s` (900 seconds by default). The wait for a free
+request does not count, so a busy GPU makes the run longer without taking
+time from a theorem. Set `feedback_repair_enabled` to `false`
 to skip feedback. See [native settings](../pipeline/hol_light_to_isabelle/babel_formal_pipeline/v2_dsp/README.md#proof-completion-and-time-budgets).
 
 ## Resuming and comparing runs

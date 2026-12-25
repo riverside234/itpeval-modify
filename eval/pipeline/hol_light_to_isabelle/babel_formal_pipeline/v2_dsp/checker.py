@@ -6,15 +6,16 @@ See UPSTREAM_LICENSE.txt. No PISA runtime is used.
 """
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 from pathlib import Path
 
 from ..common import RESULTS_DIR, repo_path
 from ..theory_context import validate_context
-from .input_contract import clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_proof
+from .input_contract import REJECTED_STEP, clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_proof
 from .native_search import NativeFailure, NativeSearch
-from .proof_completion import timeout_trigger
+from .proof_completion import completion_trigger
 from .runtime import DspConfig
 
 ProofFailure = NativeFailure  # Preserve the old exception import for callers.
@@ -59,6 +60,38 @@ def verification_input(record: dict, mode: str) -> dict:
     return result
 
 
+# The steps of the search at a gap. The others run commands of the source.
+SEARCH_MODES = {"heuristic", "normalization", "facts", "hammer", "reconstruction", "remaining_goals", "simplification"}
+
+
+def _method_error(step):
+    # The last line repeats the command.
+    return step.get("error", "").partition("\nAt command ")[0]
+
+
+def _goals_in(error):
+    found = re.search(r"goal \(\d+ subgoals?\):\n(.*)", error, re.S)
+    return found[1].strip() if found else ""
+
+
+def stuck_goals(steps: list[dict]) -> dict | None:
+    """The goals that plain auto or simp could not finish. They can show what a gap lacks, unless they only
+    repeat its goal."""
+    failed = [step for step in steps if step.get("mode") == "heuristic" and not step.get("success")]
+    errors = [(step.get("command"), _method_error(step)) for step in failed
+              if step.get("source_state") == failed[0].get("source_state")]
+    # A method that does not apply reports the goal as it was.
+    unchanged = (_goals_in(error) for _, error in errors if error.startswith("Failed to apply"))
+    goal = " ".join(next(filter(None, unchanged), "").split()).removeprefix("1. ")
+    for method in ("auto", "simp"):
+        for command, error in errors:
+            goals = _goals_in(error)
+            if (command == "by " + method and error.startswith("Failed to finish proof") and goals
+                    and not (goal and goal in " ".join(goals.split()))):
+                return {"method": method, "goals": goals[:4000]}
+    return None
+
+
 def failure_obligation(steps: list[dict]) -> dict:
     """Expose the final failed state, without attributing an earlier gap's errors.
 
@@ -77,16 +110,24 @@ def failure_obligation(steps: list[dict]) -> dict:
             if last.get("repair_reason"):
                 detail["repair_reason"] = last["repair_reason"]
             return detail
+    # Everything that was tried on the gap, also on the simpler goals that the search made of it.
+    start = max((i + 1 for i, step in enumerate(steps) if step.get("success") and step.get("mode") not in SEARCH_MODES
+                 and step.get("mode") != "terminal_repair"), default=0)
+    current = steps[start:]
+    if last.get("mode") in SEARCH_MODES:
+        # More searches for facts follow a failure of Sledgehammer, and they are the last to fail. The
+        # gap is open because Sledgehammer found no proof, or none that Isabelle could replay.
+        failed = [step for step in current if not step.get("success")]
+        last = next((step for mode in ("hammer", "reconstruction") for step in reversed(failed)
+                     if step.get("mode") == mode), last)
     result = {name: last[name] for name in ("mode", "line", "source_state", "command", "error", "timeout_scope") if name in last}
     for field, size in (("command", 2000), ("error", 4000)):
         if field in result:
             result[field] = result[field][:size]
-    if last.get("mode") not in {"heuristic", "normalization", "facts", "hammer", "reconstruction", "simplification"}:
+    if last.get("mode") == "search" and last.get("error"):
+        result["step_error"] = _method_error(last)[:4000]
+    if last.get("mode") not in SEARCH_MODES or last.get("source_state") is None:
         return result
-    state = last.get("source_state")
-    if state is None:
-        return result
-    current = [step for step in steps if step.get("source_state") == state]
     result["hammer_attempted"] = any(step.get("mode") == "hammer" for step in current)
     result["candidate_timeout_count"] = sum(step.get("timeout_scope") == "candidate" for step in current)
     timed_reconstructions = [step.get("command", "")[:1600] for step in current
@@ -100,11 +141,16 @@ def failure_obligation(steps: list[dict]) -> dict:
             result["preceding_command"] = step["command"][:2000]
             result["preceding_line"] = step.get("line")
             break
-    for step in steps:
-        if (step.get("source_state") == state and step.get("mode") == "heuristic"
-                and not step.get("success") and "goal (" in step.get("error", "")):
+    for step in current:
+        if step.get("mode") == "heuristic" and not step.get("success") and "goal (" in step.get("error", ""):
             result["goal_diagnostic"] = step["error"][-4000:]
             break
+    # For the prover: why the step's own method failed, and where the usual methods got stuck.
+    own_error = next((_method_error(step) for step in current
+                      if step.get("mode") == "search" and not step.get("success")), "")
+    for name, value in (("step_error", own_error[:4000]), ("stuck_goals", stuck_goals(current))):
+        if value:
+            result[name] = value
     return result
 
 
@@ -222,20 +268,24 @@ class Checker:
                                 + obligation["preceding_command"][:400])
                 if obligation.get("goal_diagnostic"):
                     message += "\n" + obligation["goal_diagnostic"]
-                last_step = search["step_results"][-1] if search["step_results"] else {}
-                if (not last_step.get("success") and last_step.get("error")
-                        and last_step["error"] not in message):
-                    message += f" (line {last_step.get('line', '?')}): {last_step['error']}"
+                # What left the gap open explains the failure, not the last search that was tried on it.
+                failed_step = obligation if obligation.get("error") else (search["step_results"] or [{}])[-1]
+                if (not failed_step.get("success") and failed_step.get("error")
+                        and failed_step["error"] not in message):
+                    message += f" (line {failed_step.get('line', '?')}): {failed_step['error']}"
                 failure = NativeFailure(search.get("failure_category") or "incomplete_proof", message)
-                trigger = timeout_trigger(search, obligation)
-                if trigger is not None:
+                trigger = completion_trigger(search, obligation, site)
+                if trigger == REJECTED_STEP:
+                    # Text that does not even split into commands is rejected before a step runs.
+                    obligation.setdefault("error", (search.get("error") or "")[:4000])
+                elif trigger is not None:
                     obligation["timeout_kind"] = trigger
                 if proof_completion is None or (trigger is None and completion_started is None):
                     raise failure
                 if completion_started is None:
                     completion_started = time.monotonic()
-                # A closed local obligation can expose a new timeout in the
-                # suffix. Only a closed target ends the loop successfully.
+                # An accepted patch can expose a new timeout or a rejected step
+                # in the suffix. Only a closed target ends the loop successfully.
                 checked, result["proof_completion"] = proof_completion.complete(
                     record, sketch, native=native, directory=directory, config=self.config, heuristics=heuristics,
                     trigger=trigger, baseline=search, obligation=obligation, site=site,

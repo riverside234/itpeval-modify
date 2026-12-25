@@ -50,8 +50,7 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
         raise ValueError("no matching V2 Draft records")
     config = resolve_model_config(
         llm_config, model=model, reasoning_effort=reasoning_effort,
-        max_output_tokens=max_output_tokens, default_effort="high",
-        dry_run=dry_run)
+        max_output_tokens=max_output_tokens, dry_run=dry_run)
     output_path = output_path_for_profile(output_path, reference_default(default_output, records), config, draft_records=records)
     if dry_run:
         input_metadata(records[0])
@@ -172,7 +171,7 @@ def main(*, legacy: bool = False, default_input: str = DEFAULT_INPUT,
     selected_drafts = latest_records(args.input, topic=args.topic, target_key=args.target_key, limit=args.limit)
     chosen_config = resolve_model_config(
         args.llm_config, model=args.model, reasoning_effort=args.reasoning_effort,
-        max_output_tokens=args.max_output_tokens, default_effort="high", dry_run=args.dry_run)
+        max_output_tokens=args.max_output_tokens, dry_run=args.dry_run)
     args.output = output_path_for_profile(args.output, default_output, chosen_config, draft_records=selected_drafts)
     written = generate_sketches(
         input_path=args.input, output_path=args.output, topic=args.topic,

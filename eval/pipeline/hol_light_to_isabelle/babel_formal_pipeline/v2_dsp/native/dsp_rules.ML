@@ -585,6 +585,11 @@ fun rule_chain ctxt library (forms: (int * goal) list) =
 fun subterms (t as Abs _) = subterms (#2 (Term.dest_abs_global t))
   | subterms t = t :: maps subterms (#2 (strip_comb t));
 
+(* A function without its last arguments. An equation such as c.rep_eq from a lift_definition is about it. *)
+fun partial_applications t =
+  let val (f, args) = strip_comb t
+  in map (fn n => list_comb (f, take n args)) (1 upto length args - 1) end;
+
 (* An attempt to solve a goal: the methods, and the tactic with its time limit. *)
 type attempt = {methods: string list, seconds: real, tac: int -> tactic, goal: cterm};
 
@@ -622,19 +627,19 @@ fun auto_attempt ctxt seconds ({preparation, goal}: goal) rules simps splits int
 
 (* The equations of the library that simp does not use by itself and that could help with a goal. Their
    pattern must fit a part of the goal, either as it is or as simp leaves it. Definitions come first, then
-   the equations about rare constants. *)
-fun fitting_equations ctxt (library as {equations, ...}: library) ({goal, ...}: goal) =
+   the equations about rare constants. The searches have no time for the equations between functions. *)
+fun closest_equations functions ctxt (library as {equations, ...}: library) ({goal, ...}: goal) =
   let
     val thy = Proof_Context.theory_of ctxt;
-    val sym = theorem ctxt "HOL.sym";
     val goals = Thm.term_of goal ::
       these (Option.map Thm.prems_of (first_result 2.0 (asm_full_simp_tac ctxt 1) (Goal.init goal)));
+    val terms = distinct (op aconv) (maps subterms goals);
     val parts = fold (fn t => (case head_name t of SOME c => Symtab.cons_list (c, t) | NONE => I))
-      (distinct (op aconv) (maps subterms goals)) Symtab.empty;
+      (if functions then terms @ distinct (op aconv) (maps partial_applications terms) else terms) Symtab.empty;
     val known = Symtab.make_set (maps constants goals);
     val simp_rules = Symtab.make_set (distinct (op =)
       (map (Thm_Name.print o #1) (Raw_Simplifier.dest_simps (simpset_of ctxt))));
-    fun candidate ts ({name as (base, _), thm, pattern, symmetric}: equation) =
+    fun candidate ts (equation as {name as (base, _), thm, pattern, ...}: equation) =
       if not (forall (Symtab.defined known) (constants pattern)) orelse
         not (exists (fn t => Pattern.matches thy (pattern, t)) ts) orelse
         Symtab.defined simp_rules (Thm_Name.print name) orelse hidden ctxt name
@@ -647,12 +652,18 @@ fun fitting_equations ctxt (library as {equations, ...}: library) ({goal, ...}: 
             else fold (fn c => fn n => Int.min (mentions library c, n)) cs 1000000;
           val unknown = length (filter_out (Symtab.defined known) (constants (Thm.prop_of thm)));
         in
-          SOME ((rarest, (unknown - length cs, size_of_term (Thm.prop_of thm))),
-            if symmetric then (source_name ctxt name ^ "[symmetric]", thm RS sym) else (source_name ctxt name, thm))
+          SOME ((rarest, (unknown - length cs, size_of_term (Thm.prop_of thm))), equation)
         end;
   in
     maps (fn (c, ts) => map_filter (candidate ts) (Symtab.lookup_list equations c)) (Symtab.dest parts)
     |> sort (prod_ord int_ord (prod_ord int_ord int_ord) o apply2 #1) |> map #2
+  end;
+
+(* The same as rewrite rules, with their text. *)
+fun fitting_equations ctxt library goal =
+  let val sym = theorem ctxt "HOL.sym"
+  in closest_equations false ctxt library goal |> map (fn {name, thm, symmetric, ...} =>
+    if symmetric then (source_name ctxt name ^ "[symmetric]", thm RS sym) else (source_name ctxt name, thm))
   end;
 
 (* One equation of the library with which auto solves one of the forms. The forms take turns. The first one
@@ -740,5 +751,67 @@ fun hints ctxt library proof =
     fun reference (name, i) = if i = 0 then Facts.named name else Facts.Named ((name, Position.none), SOME [Facts.Single i]);
     val rules = fitting ctxt library (conclusion (Thm.cterm_of ctxt goal)) |> take 12 |> map (reference o #name o #2);
   in distinct (op =) rules end;
+
+
+(** for a model that goes on where the search stopped **)
+
+(* The assumptions, and all that the proof has added to the facts of its target, the oldest first: the text
+   that cites it, and the statement. A part of a longer fact such as assms does not come again if it has a
+   name of its own. An assumption without a name is cited by its statement. *)
+fun cited_facts ctxt earlier target =
+  let
+    val given = Termtab.make_set (map Thm.prop_of (Assumption.all_prems_of ctxt));
+    (* A target in a locale starts with all facts of this locale. *)
+    fun of_proof (name, thms) =
+      not (Facts.defined (Proof_Context.facts_of target) name) orelse
+      forall (Termtab.defined given o Thm.prop_of) thms;
+    val by_age = Name_Space.entry_ord (Facts.space_of (Proof_Context.facts_of ctxt)) o apply2 #1;
+    fun members (name, thms) =
+      map_index (fn (i, thm) => (name, (if length thms = 1 then 0 else i + 1, thm))) thms;
+    fun add (member as (_, (_, thm))) (found, known) =
+      if Termtab.defined known (Thm.prop_of thm) then (found, known)
+      else (member :: found, Termtab.insert_set (Thm.prop_of thm) known);
+    val (named, known) = ([], Termtab.empty)
+      |> fold add (maps members (sort (int_ord o apply2 (length o #2)) (filter of_proof (own_facts ctxt earlier))));
+    (* The assumption behind a definition of the proof has a named version, such as f_def. *)
+    val unnamed = map Thm.prop_of (Assumption.all_prems_of ctxt)
+      |> filter_out (fn prop => Termtab.defined known prop orelse can Logic.dest_equals prop);
+  in
+    map (fn prop => (term_text ctxt prop, prop)) unnamed @
+    map (fn (name, (i, thm)) => (source_name ctxt (name, i), Thm.prop_of thm)) (sort by_age (rev named))
+  end;
+
+(* The variables of the proof, each with its type. *)
+fun variables ctxt =
+  Variable.dest_fixes ctxt |> map_filter (fn (x, internal) =>
+    if String.isPrefix Auto_Bind.thesisN x orelse Variable.intern_fixed ctxt x <> internal then NONE
+    else Option.map (pair x) (Variable.default_type ctxt internal));
+
+(* The library facts closest to a goal: rules by their conclusion, and equations by a part of the goal. A
+   definition is of use where it unfolds a constant of the goal, unless it says how Isabelle has built 0 or +
+   for one type, or where it names a larger part of the goal. A part such as "x = 0" has a name as well. *)
+fun closest_facts ctxt library proof =
+  let
+    val goal = start proof;
+    val thy = Proof_Context.theory_of ctxt;
+    val space = Facts.space_of (Global_Theory.facts_of thy);
+    fun from_distribution name =
+      let val theory = the_default "" (try (Name_Space.theory_name {long = true} space) name)
+      in exists (fn s => String.isPrefix s theory) ["HOL", "Pure", "Main"] end;
+    fun for_one_type t =
+      (case head_of (Object_Logic.drop_judgment ctxt t) of
+        Const const => exists (fn Type _ => true | _ => false) (Sign.const_typargs thy const)
+      | _ => false);
+    fun shown unfolds pattern (name as (base, _)) prop =
+      if not (String.isSuffix "_def" base) orelse
+        (if unfolds then not (from_distribution base andalso for_one_type pattern)
+         else length (characteristic pattern) >= 2)
+      then SOME (source_name ctxt name, prop) else NONE;
+  in
+    (fitting ctxt library (conclusion (#goal goal)) |> map_filter (fn (_, {name, attributes, prop, pattern, ...}) =>
+      shown (attributes = ["THEN iffD2"]) pattern name prop),
+     closest_equations true ctxt library goal |> map_filter (fn {name, thm, symmetric, pattern} =>
+      shown (not symmetric) pattern name (Thm.full_prop_of thm)))
+  end;
 
 end;

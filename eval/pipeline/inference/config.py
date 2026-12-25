@@ -15,7 +15,8 @@ from eval.pipeline.config import REPO_ROOT
 
 DEFAULT_DRAFT_MODEL = "gpt-6.1-terra"
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
-DEFAULT_REASONING_EFFORT: ReasoningEffort = "high"
+# The thinking level of every API model whose profile does not name one.
+DEFAULT_REASONING_EFFORT: ReasoningEffort = "medium"
 QWEN_MODEL = "Qwen/Qwen3.8-27B"
 QWEN_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
 
@@ -200,8 +201,7 @@ class InferenceConfig:
 
 def resolve_config(profile: str | Path | InferenceConfig | None = None, *,
                    model: str | None = None, reasoning_effort: str | None = None,
-                   max_output_tokens: int | None = None, default_effort: str = DEFAULT_REASONING_EFFORT,
-                   dry_run: bool = False) -> InferenceConfig:
+                   max_output_tokens: int | None = None, dry_run: bool = False) -> InferenceConfig:
     if isinstance(profile, InferenceConfig):
         config = profile
         overrides = {name:value for name,value in (
@@ -223,7 +223,7 @@ def resolve_config(profile: str | Path | InferenceConfig | None = None, *,
             effort = "xhigh" if str(data["model"]).startswith("Qwen/Qwen4-") else "medium"
             data.setdefault("reasoning_effort", effort if data.get("enable_thinking", True) else None)
         else:
-            data.setdefault("reasoning_effort",default_effort)
+            data.setdefault("reasoning_effort",DEFAULT_REASONING_EFFORT)
         for name,value in (("model",model),("reasoning_effort",reasoning_effort),("max_output_tokens",max_output_tokens)):
             if value is not None:
                 data[name] = value

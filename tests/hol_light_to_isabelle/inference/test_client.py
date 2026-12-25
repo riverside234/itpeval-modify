@@ -47,11 +47,11 @@ class ClientTests(unittest.TestCase):
         self.assertEqual({"input_tokens":10,"output_tokens":12,"total_tokens":22,"reasoning_tokens":8,
                           "cached_tokens":6,"cache_write_tokens":3},result.metadata["usage"])
         factory.assert_called_once_with(api_key="test-key")
-        self.assertEqual({"effort":"high"},client.responses.create.call_args.kwargs["reasoning"])
+        self.assertEqual({"effort":"medium"},client.responses.create.call_args.kwargs["reasoning"])
         self.assertEqual("gpt-6.1-terra",client.responses.create.call_args.kwargs["model"])
         self.assertEqual("input_text",client.responses.create.call_args.kwargs["input"][0]["content"][0]["type"])
         self.assertEqual({
-            "provider":"openai","model":"gpt-6.1-terra","reasoning_effort":"high",
+            "provider":"openai","model":"gpt-6.1-terra","reasoning_effort":"medium",
             "max_output_tokens":16000,"stored_output":"content_only"},InferenceConfig().to_metadata())
 
     def test_api_errors_do_not_echo_keys_or_raw_provider_bodies(self):
@@ -161,7 +161,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual({"api_key": "claude-key"}, options)
             self.assertEqual({
                 "model": "claude-sonnet-5-5", "max_tokens": 64000,
-                "thinking": {"type": "adaptive"}, "output_config": {"effort": "high"},
+                "thinking": {"type": "adaptive"}, "output_config": {"effort": "medium"},
                 "system": [{"type": "text", "text": "RULES", "cache_control": {"type": "ephemeral"}}],
                 "messages": [{"role": "user", "content": "THEOREM"}]}, request)
 
@@ -194,7 +194,7 @@ class ClientTests(unittest.TestCase):
 
     def test_claude_profile_needs_its_own_key_and_accepts_only_its_own_options(self):
         config = resolve_config("eval/configs/inference/claude_sonnet_5_5.example.json")
-        self.assertEqual({"provider": "anthropic", "model": "claude-sonnet-5-5", "reasoning_effort": "high",
+        self.assertEqual({"provider": "anthropic", "model": "claude-sonnet-5-5", "reasoning_effort": "medium",
                           "max_output_tokens": 64000, "stored_output": "content_only"}, config.to_metadata())
         with patch.dict("sys.modules", {"anthropic": SimpleNamespace(Anthropic=Mock(), __version__="1.0.0")}), patch.dict(
                 os.environ, {"OPENAI_API_KEY": "other-key"}, clear=True):
@@ -272,10 +272,9 @@ class ClientTests(unittest.TestCase):
         qwen = resolve_config("eval/configs/inference/qwen_vllm.example.json",dry_run=True)
         self.assertEqual("medium",qwen.reasoning_effort)
         self.assertEqual(QWEN_MODEL,qwen.model)
-        for effort in ("medium", "high"):
-            for profile in (None, "eval/configs/inference/api.example.json"):
-                config = resolve_config(profile,default_effort=effort,dry_run=True)
-                self.assertEqual(("gpt-6.1-terra",effort),(config.model,config.reasoning_effort))
+        for profile in (None, "eval/configs/inference/api.example.json"):
+            config = resolve_config(profile,dry_run=True)
+            self.assertEqual(("gpt-6.1-terra","medium"),(config.model,config.reasoning_effort))
         # Explicitly pinned older models remain usable for controlled comparisons.
         pinned = self.path / "pinned-api.json"
         pinned.write_text('{"model":"gpt-5.6-terra"}',encoding="utf-8")
@@ -284,7 +283,7 @@ class ClientTests(unittest.TestCase):
             pinned,model="gpt-6.1-terra",dry_run=True).model)
         changed = resolve_config(qwen,reasoning_effort="low",max_output_tokens=77,dry_run=True)
         self.assertEqual(("low",77),(changed.reasoning_effort,changed.max_output_tokens))
-        self.assertEqual("high",resolve_config("eval/configs/inference/api.example.json",default_effort="high",dry_run=True).reasoning_effort)
+        self.assertEqual("high",resolve_config("eval/configs/inference/api.example.json",reasoning_effort="high",dry_run=True).reasoning_effort)
         for options in ({"reasoning_effort":"high"},{"max_output_tokens":0},{"temperature":float("nan")}):
             with self.subTest(options=options),self.assertRaises(ValueError):
                 from dataclasses import replace
