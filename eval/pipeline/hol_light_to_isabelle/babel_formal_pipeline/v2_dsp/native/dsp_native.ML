@@ -17,7 +17,7 @@ fun goal_of state = #goal (Proof.goal (Toplevel.proof_of state));
 fun subgoal_count state = Thm.nprems_of (goal_of state);
 fun has_pair_binder state =
   member (op =) (Term.add_const_names (Thm.prop_of (goal_of state)) [])
-    \<^const_name>\<open>case_prod\<close>;
+    \<^const_name>\<open>Product_Type.prod.case_prod\<close>;
 fun closes_obligation saved next =
   not (Toplevel.is_proof next) orelse Toplevel.proof_level next < Toplevel.proof_level saved;
 
@@ -747,7 +747,7 @@ fun run driver_theory request_file result_file =
         val ctxt = Toplevel.context_of next;
         val thy = Proof_Context.theory_of ctxt;
         fun has_numbers S = exists (fn c => Sign.subsort thy (S, [c]))
-          [\<^class>\<open>zero\<close>, \<^class>\<open>one\<close>, \<^class>\<open>plus\<close>];
+          [\<^class>\<open>Groups.zero\<close>, \<^class>\<open>Groups.one\<close>, \<^class>\<open>Groups.plus\<close>];
         fun new_types st = Term.add_tfrees (Thm.prop_of (goal_of st)) []
           |> filter (fn (a, S) =>
               is_none (Variable.def_sort (Toplevel.context_of state) (a, ~1)) andalso has_numbers S);

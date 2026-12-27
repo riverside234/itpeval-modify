@@ -75,6 +75,15 @@ class NativeAuditTests(unittest.TestCase):
             stream.write("(* changed *)\n")
         self.assertNotEqual(first, self.parent_session(sources=sources)[1])
 
+    def test_the_worker_writes_every_name_in_full(self):
+        # It is compiled after the imports of the target. FOL_Syntax of the AFP has its own "Not", for example.
+        for name in WORKER_FILES:
+            source = (NATIVE_DIR / name).read_text(encoding="utf-8")
+            self.assertNotIn("@{", source)
+            for kind, constant in re.findall(r"\\<\^(\w+)>\\<open>(.*?)\\<close>", source):
+                with self.subTest(file=name, kind=kind):
+                    self.assertRegex(constant, r"^\w+(\.\w+)+$")
+
     def test_heaps_from_before_the_worker_moved_are_reused(self):
         folder, name = self.parent_session()
         earlier = folder.parent / EARLIER_PARENT

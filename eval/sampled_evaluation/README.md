@@ -163,6 +163,16 @@ compact report under `eval/preflight_results/isabelle2026/`, or `isabelle2026-mo
 for most-match, to share the outcome. The 24 `Set` contexts and the `Ramsey` context of
 Hundred Theorems appear there as unavailable.
 
+For `most-match`, `--failed-from` with an earlier report repeats only the checks that failed
+there. Leave out `--all-targets`, and set `--expected-contexts` to the number of failed contexts:
+
+~~~bash
+python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
+  --expected-root "$PWD" --dataset most-match \
+  --failed-from eval/preflight_results/isabelle2026-most-match/20261227T085218Z-e1dab2b9 \
+  --workers 60 --expected-contexts 42
+~~~
+
 Some targets import large libraries such as `HOL-Probability` and
 `Algebraic_Numbers`, so the first build can take long. It stops after two hours
 (`dependency_timeout_s` in the config). Finished heaps are kept, so run the same

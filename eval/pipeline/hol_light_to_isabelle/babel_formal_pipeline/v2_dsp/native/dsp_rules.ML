@@ -5,10 +5,14 @@
 structure DSP_Rules =
 struct
 
-(* With no constant beside these, a fact fits every goal of its kind. *)
+(* With no constant beside these, a fact fits every goal of its kind. The worker is compiled after the
+   imports of the target, where a short name can mean something else: FOL_Syntax of the AFP has its own "Not".
+   So the worker writes every constant, type and class with its full name. *)
 val relations =
- [\<^const_name>\<open>Trueprop\<close>, \<^const_name>\<open>HOL.eq\<close>, \<^const_name>\<open>Not\<close>, \<^const_name>\<open>less_eq\<close>, \<^const_name>\<open>less\<close>,
-  \<^const_name>\<open>Set.member\<close>, \<^const_name>\<open>Ex\<close>, \<^const_name>\<open>All\<close>, \<^const_name>\<open>conj\<close>, \<^const_name>\<open>implies\<close>];
+ [\<^const_name>\<open>HOL.Trueprop\<close>, \<^const_name>\<open>HOL.eq\<close>, \<^const_name>\<open>HOL.Not\<close>,
+  \<^const_name>\<open>Orderings.ord_class.less_eq\<close>, \<^const_name>\<open>Orderings.ord_class.less\<close>,
+  \<^const_name>\<open>Set.member\<close>, \<^const_name>\<open>HOL.Ex\<close>, \<^const_name>\<open>HOL.All\<close>,
+  \<^const_name>\<open>HOL.conj\<close>, \<^const_name>\<open>HOL.implies\<close>];
 
 (* Take every theorem from the context of the goal. One that is compiled into this file belongs to the theory
    that loads it, and Isabelle does not combine it with a goal of another theory. *)
@@ -99,7 +103,7 @@ fun definition ctxt (name as (base, _), thm) =
     else
       (case Thm.prop_of thm of
         Const (\<^const_name>\<open>Pure.eq\<close>, _) $ left $ right => define left right
-      | Const (\<^const_name>\<open>Trueprop\<close>, _) $ (Const (\<^const_name>\<open>HOL.eq\<close>, _) $ left $ right) => define left right
+      | Const (\<^const_name>\<open>HOL.Trueprop\<close>, _) $ (Const (\<^const_name>\<open>HOL.eq\<close>, _) $ left $ right) => define left right
       | _ => NONE)
   end;
 
@@ -123,7 +127,7 @@ fun rules_of_fact ctxt (name, thm) : rule list =
   in
     rule concl [] 0 (fn () => thm) @
     (case try HOLogic.dest_Trueprop concl of
-      SOME (Const (\<^const_name>\<open>HOL.eq\<close>, Type (_, [Type (\<^type_name>\<open>bool\<close>, _), _])) $ left $ right) =>
+      SOME (Const (\<^const_name>\<open>HOL.eq\<close>, Type (_, [Type (\<^type_name>\<open>HOL.bool\<close>, _), _])) $ left $ right) =>
         side left right "THEN iffD2" iffD2 @ side right left "THEN iffD1" iffD1
     | _ => [])
   end;
@@ -372,7 +376,7 @@ fun fitting_but_one ctxt ({rules, ...}: library) goal =
 (* Facts of the form "obtains x where P x" whose P is about the constants of an existential goal. *)
 fun fitting_eliminations ctxt (library as {eliminations, ...}: library) goal =
   (case Object_Logic.drop_judgment ctxt (conclusion goal) of
-    Const (\<^const_name>\<open>Ex\<close>, _) $ body =>
+    Const (\<^const_name>\<open>HOL.Ex\<close>, _) $ body =>
       let
         val known = constants body;
         fun rarity (_, cs) = fold (fn c => fn n => Int.min (mentions library c, n)) cs 1000000;
@@ -514,9 +518,9 @@ fun rule_chain ctxt library (forms: (int * goal) list) =
                 | NONE => Open {goal = part, parents = parents, depth = #depth outer})
               end) (1 upto Thm.nprems_of st')));
       in
-        if head = SOME \<^const_name>\<open>conj\<close> then [introduction]
+        if head = SOME \<^const_name>\<open>HOL.conj\<close> then [introduction]
         else
-          (if member (op =) [SOME \<^const_name>\<open>All\<close>, SOME \<^const_name>\<open>implies\<close>, SOME \<^const_name>\<open>Ball\<close>] head
+          (if member (op =) [SOME \<^const_name>\<open>HOL.All\<close>, SOME \<^const_name>\<open>HOL.implies\<close>, SOME \<^const_name>\<open>Set.Ball\<close>] head
            then [introduction] else []) @
           map (fn (text, tac) => fn () => if solves 0.5 tac st then SOME (0, [Solved [text]]) else NONE) (strong goal) @
           map (with_rule 0 ([], st)) (closest (if top then 80 else 15) (fitting ctxt library (conclusion goal))) @
@@ -677,7 +681,8 @@ fun equation_attempts ctxt library (forms: goal list) =
       map_index I lists
       |> maps (fn (i, list) => map_index (fn (n, attempt) => (if i = 0 then n div 3 else n, attempt)) list)
       |> sort (int_ord o apply2 #1) |> map #2;
-    fun sums ({goal, ...}: goal, _) = member (op =) (constants (Thm.term_of goal)) \<^const_name>\<open>sum\<close>;
+    fun sums ({goal, ...}: goal, _) =
+      member (op =) (constants (Thm.term_of goal)) \<^const_name>\<open>Groups_Big.comm_monoid_add_class.sum\<close>;
   in
     (take_turns (map (attempts []) found),
      take_turns (map (attempts ["algebra_simps"]) found @
@@ -702,7 +707,7 @@ fun forms_of ctxt library earlier cited proof =
     val squares =
       if is_none (predicate ctxt (Thm.term_of (#goal base))) orelse
         not (exists_subterm (fn t => (case t of
-          Const (\<^const_name>\<open>power\<close>, _) $ _ $ n => (case try HOLogic.dest_number n of SOME (_, 2) => true | _ => false)
+          Const (\<^const_name>\<open>Power.power_class.power\<close>, _) $ _ $ n => (case try HOLogic.dest_number n of SOME (_, 2) => true | _ => false)
         | _ => false)) (Logic.strip_assums_concl (Thm.term_of (#goal base))))
       then NONE
       else unfold_with ctxt [("power2_eq_square", theorem ctxt "Power.monoid_mult_class.power2_eq_square")] base;

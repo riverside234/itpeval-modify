@@ -1084,6 +1084,23 @@ qed'''
         result = Checker(self.config).check(row, backend_metadata=self.backend)
         self.assertTrue(result["verified"], result["verify_error"])
 
+    def test_an_imported_theory_may_use_the_names_of_library_constants(self):
+        # FOL_Syntax of the AFP has an abbreviation "Not". No target that imports it could load the worker.
+        native = NativeSearch(self.config)
+        deadline = time.monotonic() + self.config.startup_timeout_s
+        folder, parent = native.infrastructure(deadline=deadline)
+        directory = Checker(self.config).directory("test-names-")
+        names = "Trueprop Not Ex All conj implies less_eq less Ball sum power case_prod".split()
+        (directory / "V2_Names.thy").write_text("theory V2_Names imports DSP_Native\nbegin\n" + "".join(
+            f'abbreviation {name} :: "nat \\<Rightarrow> nat" where "{name} n \\<equiv> n"\n' for name in names) + "end\n",
+            encoding="utf-8")
+        (directory / "V2_Worker.thy").write_text(
+            "theory V2_Worker imports V2_Names\nbegin\n" + copy_worker(directory) + "end\n", encoding="utf-8")
+        session = "V2_Names_" + uuid.uuid4().hex
+        (directory / "ROOT").write_text(f"session {session} = {parent} +\n  options [document = false]\n"
+                                        "  theories V2_Worker\n", encoding="utf-8")
+        native.compile(directory, session, "the worker does not load", deadline=deadline, parent_dir=folder)
+
     def test_imported_smt_setting_does_not_enable_oracle_proofs(self):
         row = control_record("by (smt)", extra_context="declare [[smt_oracle = true]]\n")
         result = Checker(self.config).check(row, backend_metadata=self.backend)
