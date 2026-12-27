@@ -44,5 +44,5 @@
     "Prenex_Normal_Form": "FOL_Compactness.Prenex_Normal_Form",
     "Bumping": "FOL_Compactness.Bumping"
   },
-  "dependency_timeout_s": 3600
+  "dependency_timeout_s": 7200
 }

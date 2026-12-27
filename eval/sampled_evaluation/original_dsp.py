@@ -48,7 +48,7 @@ def examples_for(record):
     """Three random examples, as in the original, but always the same three for one theorem.
 
     The original draws them from one half of the pool if the name of a problem says algebra or number theory.
-    The theorems of this dataset have no such label, so all twenty examples are candidates.
+    The theorems of our datasets have no such label, so all twenty examples are candidates.
     """
     pool = all_examples()
     return [pool[tag] for tag in random.Random(fingerprint(key(record))).sample(sorted(pool), 3)]

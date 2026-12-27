@@ -82,12 +82,65 @@ whose name starts with `claude-` use Claude's API, and all others use OpenAI's.
 `--llm-config PROFILE` takes a JSON profile instead of `--model`, for example for a
 local server. The [Qwen profiles](../../vllm/README.md) keep their own thinking levels.
 
+## Batch API
+
+`--batch` sends the requests of any experiment through the batch API of OpenAI or
+Claude. A batch costs half as much as the normal API, but its answers can take up to
+24 hours. Most batches finish within an hour.
+
+~~~bash
+python -m eval.sampled_evaluation.run --dataset hundred-theorems --count 100 --seed 42 \
+  --workers 60 --model claude-sonnet-5-5 --batch
+~~~
+
+The prompts, the thinking level, the folders and the report names stay the same, and
+an answer saved with `--batch` also counts for a run without it, and the other way round.
+Only these points differ:
+
+- All requests of a step go out together, and their answers come back together. Isabelle
+  starts with the proofs after that. `draft` and `dsp` need two batches, one after the
+  other.
+- `--sketch-concurrency` has no effect on batched requests, because the provider decides
+  how many run at once.
+- `--proof-completion` stays on the normal API or the local server. With an API model, its
+  `--completion-concurrency` is still `--sketch-concurrency` by default.
+- Claude keeps the shared rules of the requests in its cache for an hour instead of five
+  minutes, as its documentation advises for batches.
+- The report says `Batch API` and gives no time per request.
+
+**You can stop a waiting run with Ctrl+C.** The batch goes on at the provider, and the same
+command picks it up again. Keep `--batch` in it and don't add `--no-resume`, or the requests
+are sent once more and you pay twice. `batches.jsonl` in the folder of the run lists every
+batch. The providers keep the answers for about 29 days.
+
+Several experiments can wait at the same time. Start one, stop it when it has printed
+`BATCH ... sent`, and start the next. Repeat the commands later to collect the answers.
+
+A request that fails or expires counts as failed, and the next run sends it again. OpenAI
+also limits how many tokens can wait in all batches of an account. If a batch exceeds
+that limit, the runner splits it and sends the parts one after another.
+
 ## Build on the lab
 
-Compiling the Isabelle libraries takes most of the setup time, so run the full
-build on the lab computer. This command compiles the native adapter, builds one
-heap for each set of original imports, runs the proof controls, and opens all
-353 contexts. It sends no model requests.
+Compiling the Isabelle libraries takes most of the setup time, so build each dataset
+once on the lab computer. The command compiles the native adapter, builds one heap for
+each set of original imports, runs the proof controls, and opens all contexts. It sends
+no model requests.
+
+For `babel-formal` and `most-match`:
+
+~~~bash
+python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
+  --expected-root "$PWD" --dataset babel-formal --all-targets \
+  --config eval/configs/hol_light_to_isabelle/v2_dsp_2026.local.json \
+  --workers 60 --expected-contexts 163
+
+python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
+  --expected-root "$PWD" --dataset most-match --all-targets \
+  --workers 60 --expected-contexts 353
+~~~
+
+For `hundred-theorems`:
 
 ~~~bash
 python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
@@ -96,11 +149,19 @@ python -m eval.pipeline.hol_light_to_isabelle.v2_dsp.lab_preflight \
   --workers 60 --expected-contexts 353
 ~~~
 
-Sampled runs with the same config reuse these heaps. A change to the Python code or
-to the proof search keeps them. A change to `native/DSP_Native.thy` in the adapter,
+| Dataset | Import heaps | Config of the sampled runs |
+|---|---:|---|
+| `babel-formal` | none, because every theory imports only `Main` | `v2_dsp_2026.local.json` |
+| `hundred-theorems` | 33 | `v2_dsp_2026.local.json` |
+| `most-match` | 15 | `v2_dsp_most_match_2026.example.json`, the default of both commands |
+
+Sampled runs with the same config reuse these heaps. Only `itpeval` doesn't, because it builds
+whole theories. Its first run compiles the libraries that it needs. A change to the Python code
+or to the proof search keeps the heaps. A change to `native/DSP_Native.thy` in the adapter,
 to the session roots, or to `--dependency-threads` rebuilds them once. Commit the
-compact report under `eval/preflight_results/isabelle2026/` to share the outcome.
-The 24 `Set` contexts and the `Ramsey` context appear there as unavailable.
+compact report under `eval/preflight_results/isabelle2026/`, or `isabelle2026-most-match/`
+for most-match, to share the outcome. The 24 `Set` contexts and the `Ramsey` context of
+Hundred Theorems appear there as unavailable.
 
 Some targets import large libraries such as `HOL-Probability` and
 `Algebraic_Numbers`, so the first build can take long. It stops after two hours
@@ -121,8 +182,8 @@ without Isabelle.
 ## Comparison experiments
 
 `--experiment` replaces one part of the pipeline and leaves the rest of the
-command as it is. Every choice but the default needs `--dataset hundred-theorems`.
-Run the experiments one after another, because each of them uses all workers.
+command as it is. Every experiment works with every `--dataset`. Run the experiments
+one after another, because each of them uses all workers.
 
 ~~~bash
 RUN=(--dataset hundred-theorems --count 100 --seed 42 --workers 60 --sketch-concurrency 48)
@@ -174,9 +235,17 @@ repeats only that request. Add `--proof-completion` as usual.
 
 These two start from nothing but the Isabelle statement, so they measure what the
 HOL Light proof and the context contribute. **The model doesn't see the definitions of
-the theory file either.** Of the 325 statements, 224 use such a definition or stand in
-a locale, class or other context of their file. With seed 42 these are 61 of the first
-100 theorems and 124 of the first 180.
+the theory file either.** These statements use such a definition or stand in a locale,
+class or other context of their file:
+
+| Dataset | Statements with something the model can't see |
+|---|---:|
+| `babel-formal` | 163 of 163 |
+| `hundred-theorems` | 224 of 325 |
+| `most-match` | at least 232 of 353 |
+
+A low pass rate on Babel Formal therefore says little about the model. For Hundred Theorems
+with seed 42, these are 61 of the first 100 theorems and 124 of the first 180.
 
 `atp` sends the statement with this short prompt:
 
@@ -185,8 +254,8 @@ a locale, class or other context of their file. With seed 42 these are 61 of the
 
 Isabelle then runs the answer as it stands. Nothing searches for a proof or repairs
 one, so an answer with `sledgehammer` is refused like one with `sorry`. A single
-command may take a quarter of `target_timeout_s`, which is 5 minutes. ITPEval's own
-limit is 2 minutes for a whole theory.
+command may take a quarter of `target_timeout_s`, which is 5 minutes, or 7.5 minutes for
+most-match. ITPEval's own limit is 2 minutes for a whole theory.
 
 `dsp` is the original [Draft, Sketch, and Prove](https://arxiv.org/abs/2210.12283).
 The model writes an informal solution and then a Sketch of it with `sledgehammer` at
@@ -230,13 +299,22 @@ Everything else in the file is left out. As in ITPEval, a lemma from another
 file, such as `Library/prime.ml`, appears only by name. `--inspect-only` writes
 all requests to `itpeval/inspection.jsonl`.
 
-There is no size limit. The longest request of the 325 theorems has about 210,000
-characters.
+There is no size limit. The files of most-match are parts of HOL Light's large libraries,
+so some of its requests are very long:
+
+| Dataset | Median request | Longest request | All requests |
+|---|---:|---:|---:|
+| `babel-formal` | 1,600 characters | 22,000 | 0.4 million |
+| `hundred-theorems` | 5,300 | 210,000 | 5.8 million |
+| `most-match` | 7,100 | 520,000 | 22 million, about 8 million tokens |
+
+`Great_Picard` and `Conformal_Mappings` hold 32 of the 353 most-match theorems and more than
+half of these 22 million characters. `itpeval-statement` sends the same sources again.
 
 All experiments use the same Isabelle, so this check allows more than ITPEval's own:
 
-- Isabelle2026 instead of Isabelle2024, and `target_timeout_s` (20 minutes)
-  instead of 2 minutes per theory.
+- Isabelle2026 instead of Isabelle2024, and `target_timeout_s` (20 minutes, or 30 for
+  most-match) instead of 2 minutes per theory.
 - Large libraries such as `HOL-Analysis` are loaded from a heap. The first run
   that needs one builds it, which can take several minutes.
 - A Markdown fence around the theory is removed, and Unicode symbols are
@@ -249,6 +327,11 @@ or Unicode symbols. A theory without any theorem fails.
 such check. `itpeval/verified.jsonl` holds each `isabelle_translation` beside the
 reference `isabelle_statement`, so that you can compare the two. The export below
 keeps both.
+
+**On most-match, a pass can also mean that the model only cited the theorem.** 311 of its 353
+theorems come from the libraries of the Isabelle distribution, such as `HOL-Analysis`, and
+ITPEval lets the model import them. All other experiments run in the original context, which
+doesn't contain the theorem.
 
 ### ITPEval with the given statement
 
@@ -268,13 +351,14 @@ single command and the refusal of `sledgehammer` are those of `atp`.
 file under `eval-res/failure/`, which is:
 
 ~~~bash
-python -m eval.sampled_evaluation.export_diagnostics --count 100 --seed 42
+python -m eval.sampled_evaluation.export_diagnostics hundred-theorems-n325-seed-42-expand
 ~~~
 
-Add the `--dataset`, `--experiment` and `--model` of the run if they differ from
-the defaults (`hundred-theorems`, `sketch`, `gpt-6.1-terra`). For any other run,
-such as one with `--proof-completion`, give its file with `--verified FILE`. A
-warning says when the run has not finished. `--failed-only` leaves out the passes.
+The name is that of the run's report in `eval-res/`, for any experiment, model or
+run with `--proof-completion`. `--count 325 --seed 42` names the same run, with
+`--dataset`, `--experiment` and `--model` if they differ from the defaults
+(`hundred-theorems`, `sketch`, `gpt-6.1-terra`). `--verified FILE` takes any other
+file. A warning says when the run has not finished. `--failed-only` leaves out the passes.
 The proofs of `atp` and `itpeval-statement` are in the field `isabelle_sketch`, like
 the Sketches of the other experiments.
 

@@ -222,12 +222,13 @@ def _claude_sdk():
     return anthropic
 
 
-def _claude_request(config, system_prompt, user_prompt):
+def _claude_request(config, system_prompt, user_prompt, *, cache_ttl=None):
+    cache = {"type": "ephemeral", **({"ttl": cache_ttl} if cache_ttl else {})}
     return {
         "model": config.model, "max_tokens": config.max_output_tokens,
         "thinking": {"type": "adaptive"}, "output_config": {"effort": config.reasoning_effort},
         # The system prompt holds the shared rules. Later requests read them from the cache at a lower price.
-        "system": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
+        "system": [{"type": "text", "text": system_prompt, "cache_control": cache}],
         "messages": [{"role": "user", "content": user_prompt}],
     }
 

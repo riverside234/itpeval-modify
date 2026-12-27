@@ -36,7 +36,7 @@ CONTEXT_CHECK = ("target", "status", "failure_category", "error", "native_log", 
 
 
 def given_statement(record):
-    """The fixed text before the model's proof. Two theorems of the dataset begin their proof in it."""
+    """The fixed text before the model's proof. A few theorems begin their proof in it."""
     return "\n  ".join(filter(None, (record["isabelle_statement"].strip(), record["isabelle_proof_prefix"].strip())))
 
 

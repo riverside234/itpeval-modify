@@ -1,9 +1,9 @@
 """Extract the evidence for prompt work from a sampled run into a small tracked file.
 
-    python -m eval.sampled_evaluation.export_diagnostics --count 100 --seed 42
+    python -m eval.sampled_evaluation.export_diagnostics hundred-theorems-n325-seed-42-expand
 
-Name the run with the options that started it, or give its verified.jsonl with
---verified. The export has one JSON line per target. Every target keeps its
+Give the name of the run's report in eval-res, the options that started the run
+(--count 325 --seed 42), or its verified.jsonl with --verified. The export has one JSON line per target. Every target keeps its
 Sketch, the Sketch commands that failed, its tokens and its times. Failed
 targets also keep the source proof, the helper lemmas and Isabelle references
 from the prompt, the open goal and each search attempt. A target that was
@@ -30,6 +30,8 @@ from .reuse import rows, sibling_samples
 from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, MODELS, experiment_arm, results_folder
 
 DEFAULT_DIR = "eval-res/failure"
+SUFFIX = "-diagnostics.jsonl"
+RUN_NAME = re.compile(rf"({'|'.join(map(re.escape, DATASETS))})-(n\d+-seed-\d+)-(.+)")
 STATEMENT_FIELDS = ("isabelle_statement", "isabelle_proof_prefix", "hol_light_statement")
 RESULT_FIELDS = ("sketch_prompt_version", "sketch_error", "failure_category", "isabelle_sketch",
                  "isabelle_translation", "search_summary", "verify_duration_seconds")
@@ -99,11 +101,28 @@ def diagnostic(record, outcome=None, earlier=()):
     return _without_paths(result)
 
 
+def sample_folder(dataset, sample):
+    return repo_path(Path(DATASETS[dataset].results_dir) / "context_helpers" / "sampled" / sample)
+
+
 def run_results(*, dataset, count, seed, experiment="sketch", model=DEFAULT_DRAFT_MODEL):
     """The verified.jsonl of the run that these options of eval.sampled_evaluation.run started."""
     context = context_arm(mode="expand", native=False, cross_file=False)
-    return repo_path(Path(DATASETS[dataset].results_dir) / "context_helpers" / "sampled" / f"n{count}-seed-{seed}"
-                     / results_folder(experiment_arm(experiment, context), model) / "verified.jsonl")
+    return (sample_folder(dataset, f"n{count}-seed-{seed}") / results_folder(experiment_arm(experiment, context), model)
+            / "verified.jsonl")
+
+
+def named_results(name):
+    """The verified.jsonl of the run whose report has this name, such as hundred-theorems-n325-seed-42-expand."""
+    name = name.removesuffix(".md")
+    match = RUN_NAME.fullmatch(name)
+    if match is None:
+        raise ValueError(f"{name} is not the name of a run, such as hundred-theorems-n325-seed-42-expand")
+    dataset, sample, arm = match.groups()
+    folder = sample_folder(dataset, sample)
+    # A run with proof completion keeps its results in a folder below the experiment's.
+    saved = [*folder.glob("*/verified.jsonl"), *folder.glob("*/*/verified.jsonl")]
+    return next((path for path in saved if default_output(path).name == name + SUFFIX), folder / arm / "verified.jsonl")
 
 
 def sample_info(verified):
@@ -127,7 +146,7 @@ def default_output(verified):
         raise ValueError("give --output for a file outside a sampled run")
     dataset = parts[parts.index("context_helpers") - 1]
     run = parts[parts.index("sampled") + 1:]
-    return repo_path(Path(DEFAULT_DIR) / ("-".join((dataset, *run)) + "-diagnostics.jsonl"))
+    return repo_path(Path(DEFAULT_DIR) / ("-".join((dataset, *run)) + SUFFIX))
 
 
 def is_ignored(path):
@@ -167,7 +186,8 @@ def export_diagnostics(verified_path, output_path=None, *, failed_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--verified", help="A run's verified.jsonl, instead of the options that name the run")
+    parser.add_argument("run", nargs="?", help="The run's name, such as hundred-theorems-n325-seed-42-expand")
+    parser.add_argument("--verified", help="A run's verified.jsonl, instead of its name or options")
     parser.add_argument("--dataset", choices=DATASETS, default="hundred-theorems", help="Default: %(default)s")
     parser.add_argument("--count", type=int, help="The run's --count")
     parser.add_argument("--seed", type=int, help="The run's --seed")
@@ -176,11 +196,18 @@ def main():
     parser.add_argument("--output", help=f"Output JSONL that git tracks (default: named after the run in {DEFAULT_DIR})")
     parser.add_argument("--failed-only", action="store_true", help="Leave out the verified targets")
     args = parser.parse_args()
-    if not args.verified and (args.count is None or args.seed is None):
-        parser.error("give --count and --seed of the run, or --verified")
+    ways = (args.run is not None, args.verified is not None, args.count is not None or args.seed is not None)
+    if sum(ways) != 1 or ways[2] and None in (args.count, args.seed):
+        parser.error("give either the name of the run, its --count and --seed, or --verified")
+    if args.run and (args.dataset, args.experiment, args.model) != tuple(map(parser.get_default,
+                                                                            ("dataset", "experiment", "model"))):
+        parser.error("the name of the run already holds its dataset, experiment and model")
     try:
-        verified = args.verified or run_results(dataset=args.dataset, count=args.count, seed=args.seed,
-                                                experiment=args.experiment, model=args.model)
+        if args.run:
+            verified = named_results(args.run)
+        else:
+            verified = args.verified or run_results(dataset=args.dataset, count=args.count, seed=args.seed,
+                                                    experiment=args.experiment, model=args.model)
         output, exported = export_diagnostics(verified, args.output, failed_only=args.failed_only)
     except (KeyError, OSError, ValueError) as exc:
         parser.error(str(exc))

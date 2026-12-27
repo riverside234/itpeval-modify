@@ -58,7 +58,6 @@ EXPERIMENTS = {
     "itpeval": "ITPEval's one-step translation without context, Sketch or search",
     "itpeval-statement": "ITPEval's translation of the proof for the given Isabelle statement and context",
 }
-COMPARISON_DATASETS = {"hundred-theorems"}
 UNUSED_OPTIONS = {
     "dsp": ("helper_config", "proof_completion"),
     "atp": ("helper_config", "proof_completion"),
@@ -210,7 +209,10 @@ def run(args):
     profile = args.llm_config or MODELS[args.model]
     folder = arm  # An inspection sends no request, so it is the same for every model.
     if not args.inspect_only:
-        folder = results_folder(arm, resolve_model_config(profile, dry_run=True).model)
+        model = resolve_model_config(profile, dry_run=True)
+        if args.batch and model.backend != "api":
+            raise ValueError(f"--batch needs an OpenAI or Claude model, and {model.model} runs on a local server")
+        folder = results_folder(arm, model.model)
     output = repo_path(run_dir / folder)
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
@@ -234,7 +236,7 @@ def run(args):
         else:
             native = DspConfig.load(args.config or native_config_path(args.dataset))
             llm = resolve_model_config(profile)
-            print(f"Model {llm.model}, thinking level {llm.reasoning_effort}", flush=True)
+            print(f"Model {llm.model}, thinking level {llm.reasoning_effort}" + ", Batch API" * args.batch, flush=True)
             completion = resolve_completion(args, llm)
             # ITPEval builds whole theories. The other experiments share their context checks.
             cache = SampleCache(output, proof_output, sample, resume=not args.no_resume, context_arms=[
@@ -243,10 +245,11 @@ def run(args):
         if args.experiment == "itpeval":
             summary = run_direct_translation(records, output=output, folders=cache.dirs if cache else [], config=native,
                                              llm=llm, parallel=parallel_options(args), concurrency=sketch_limit,
-                                             inspect_only=args.inspect_only)
+                                             inspect_only=args.inspect_only, batch=args.batch)
         else:
             if args.experiment in ("draft", "dsp"):
-                options = dict(llm=llm, concurrency=sketch_limit, folders=cache.dirs, output=proof_output)
+                options = dict(llm=llm, concurrency=sketch_limit, folders=cache.dirs, output=proof_output,
+                               batch=args.batch)
                 stage = (DraftStage(dataset, context, max_prompt_chars=helper.max_prompt_chars, **options)
                          if args.experiment == "draft" else OriginalDsp(dataset, records, **options))
             elif args.experiment in FINISHED_PROOFS:
@@ -256,7 +259,7 @@ def run(args):
                                      llm=llm, parallel=parallel_options(args), sketch_concurrency=sketch_limit,
                                      overlap=not args.staged, resume=not args.no_resume,
                                      proof_completion=use_completion, completion=completion, sample_cache=cache,
-                                     stage=stage)
+                                     stage=stage, batch=args.batch)
         if args.inspect_only:
             status = int(summary["blocked_targets"] > 0)
         else:
@@ -277,7 +280,7 @@ def run(args):
                          inspect_only=args.inspect_only, error=error)
     write_report(summary_path, sample=sample, sample_id=sample_id, arm=arm, output=proof_output,
                  duration=time.monotonic() - started, summary=summary if error is None else None, outcomes=outcomes,
-                 llm=llm, workers=args.workers, concurrency=sketch_limit, error=error)
+                 llm=llm, workers=args.workers, concurrency=sketch_limit, batch=args.batch, error=error)
     print(f"Summary written to {summary_path}", flush=True)
     print(f"Failure summary written to {failure_path}", flush=True)
     if error:
@@ -298,8 +301,7 @@ def main():
     parser.add_argument("--count", type=int, default=50, help="Number of distinct evaluable targets")
     parser.add_argument("--seed", type=int, help="Sampling seed. A seed is generated and saved when omitted.")
     parser.add_argument("--experiment", choices=EXPERIMENTS, default="sketch",
-                        help="; ".join(f"{name} = {text}" for name, text in EXPERIMENTS.items())
-                        + ". All but the first need --dataset hundred-theorems")
+                        help="; ".join(f"{name} = {text}" for name, text in EXPERIMENTS.items()))
     parser.add_argument("--expected-root", help=f"Lab repo {LAB_REPO_ROOT}")
     parser.add_argument("--config", help="Native Isabelle2026 JSON config")
     model = parser.add_mutually_exclusive_group()
@@ -309,7 +311,10 @@ def main():
     model.add_argument("--llm-config", metavar="PROFILE", help="JSON inference profile to use instead of --model")
     parser.add_argument("--helper-config", help="Mode B selection settings JSON")
     parser.add_argument("--sketch-concurrency", type=int, default=8,
-                        help="Maximum model requests in flight")
+                        help="Maximum model requests in flight. No effect on batched requests")
+    parser.add_argument("--batch", action="store_true",
+                        help="Send the requests through the provider's batch API, which costs half as much and can take "
+                             "up to 24 hours. Proof completion stays on the normal API")
     add_completion_arguments(parser)
     parser.add_argument("--staged", action="store_true", help="Finish all Sketch requests before Isabelle proof checking")
     parser.add_argument("--no-resume", action="store_true", help="Regenerate Sketches and recheck proofs for the saved sample")
@@ -328,10 +333,10 @@ def main():
         parser.error("completion settings require --proof-completion")
     if args.sketch_concurrency < 1:
         parser.error("--sketch-concurrency must be positive")
+    if args.inspect_only and args.batch:
+        parser.error("--inspect-only sends no requests, so it does not use --batch")
     if args.inspect_only and args.export_theories:
         parser.error("--export-theories needs a completed verification run")
-    if args.experiment != "sketch" and args.dataset not in COMPARISON_DATASETS:
-        parser.error(f"--experiment {args.experiment} needs --dataset hundred-theorems")
     if args.inspect_only and args.experiment in ("draft", "dsp"):
         parser.error("the Draft experiment selects the same references as --experiment sketch. Inspect that one"
                      if args.experiment == "draft" else "--experiment dsp selects no references to inspect")

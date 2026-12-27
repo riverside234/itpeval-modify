@@ -105,12 +105,12 @@ class DraftStage:
 
     read_draft = staticmethod(normalize_visible_content)
 
-    def __init__(self, source, arm, *, llm, concurrency, folders, output, max_prompt_chars):
+    def __init__(self, source, arm, *, llm, concurrency, folders, output, max_prompt_chars, batch=False):
         self.source = source  # The dataset with its direct Sketch prompt.
         self.dataset = DRAFT_SKETCH[source.source]
         self.arm = draft_arm(arm)
         self.max_prompt_chars = max_prompt_chars
-        self.options = {"llm": llm, "concurrency": concurrency, "folders": folders, "output": output}
+        self.options = {"llm": llm, "concurrency": concurrency, "folders": folders, "output": output, "batch": batch}
 
     def prompt(self, row):
         record = export_record(row, expected_source=self.source.source, sketch_source=MODE)

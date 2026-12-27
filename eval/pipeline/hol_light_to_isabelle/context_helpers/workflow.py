@@ -280,11 +280,15 @@ def compare_arms(root, *, proof_completion=False):
 
 def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect_only,
                    native_config=None, llm=None, parallel=None, resume=True, sketch_concurrency=1,
-                   overlap=False, proof_completion=False, completion=None, sample_cache=None, stage=None):
+                   overlap=False, proof_completion=False, completion=None, sample_cache=None, stage=None,
+                   batch=False):
     """Prepare the contexts, generate the Sketches and check them.
 
     The stage of a comparison experiment runs after the context checks, which all experiments share. It hands
     the targets on with its own inputs, and brings its own prompt and its own way to check an answer.
+
+    With `batch`, the Sketch requests go through the provider's batch API. Their answers arrive together, so the
+    proofs start after them. Proof completion always uses the normal API.
     """
     if not records:
         raise ValueError("no matching extraction records")
@@ -318,6 +322,8 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         prepared_native, setup_s = check_native(
             prepared, arm=arm, config=native_config, plan=plan, output=output, sample_cache=sample_cache)
     if stage is not None:
+        if sample_cache is not None:  # The stage can wait for hours. A stopped run keeps its context checks.
+            write_jsonl(output / "selection.jsonl", [report for _, report, _ in prepared])
         stage.run(prepared)
         if prepared_native is not None:
             prepared_native = prepared_native[0], stage.checks(prepared_native[1])
@@ -356,8 +362,8 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
         keep_rejections=sample_cache is not None,
         llm_config=llm, blocked_targets=blocked, sketch_source=sketch.sketch_source, expected_source=dataset.source,
         prompt_builder=sketch.prompt, prompt_version=sketch.prompt_version, read_answer=sketch.read_answer,
-        concurrency=sketch_concurrency)
-    overlapping = overlap and llm.backend == "api" and prepared_native is not None
+        concurrency=sketch_concurrency, batch=batch)
+    overlapping = overlap and not batch and llm.backend == "api" and prepared_native is not None
     if overlapping:
         written, results, proof_plan = generate_and_prove(
             sketch_options=sketch_options, config=native_config, parallel=parallel,
@@ -378,7 +384,9 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
                if name not in {"backend_fingerprint", "session_heaps_sha256"}} if prepared_native else None
     settings = [sketch.prompt_version, llm.to_metadata(), native_config.__dict__, parallel, backend,
                 helper_config.max_prompt_chars]
-    if sketch_concurrency != 1:
+    if batch:
+        settings.append({"batch": True})
+    elif sketch_concurrency != 1:
         settings.append({"sketch_concurrency": sketch_concurrency})
     if overlapping:
         settings.append(schedule)
@@ -393,7 +401,7 @@ def run_experiment(records, *, output, arm, helper_config, dataset_root, inspect
     if sample_cache is None:
         compare_arms(output.parent, proof_completion=proof_completion)
     summary.update(new_sketch_rows=written, verified=sum(row["verified"] for row in results),
-                   sketch_concurrency=sketch_concurrency, schedule=schedule,
+                   sketch_concurrency=sketch_concurrency, batch=batch, schedule=schedule,
                    verification_summary=str(verified.with_suffix(".summary.json")))
     write_json(proof_output / "run.json", summary)
     return summary

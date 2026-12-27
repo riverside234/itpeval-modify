@@ -9,6 +9,7 @@ from eval.pipeline.inference.config import (
     DEFAULT_DRAFT_MODEL, DEFAULT_REASONING_EFFORT, ReasoningEffort,
     InferenceConfig as DraftModelConfig, resolve_config as resolve_model_config,
 )
+from eval.pipeline.inference.batch import answer_in_batches
 from eval.pipeline.inference.client import (
     async_api_generator, generate_text, response_content_only,
 )
@@ -81,3 +82,10 @@ def call_draft_models(jobs, config: DraftModelConfig, *, concurrency: int, finis
         except Exception as exc:
             error = exc
         finish(item, answer, error, time.monotonic() - started)
+
+
+def call_batched_models(jobs, config: DraftModelConfig, *, log, resume: bool, finish) -> None:
+    """The same as call_draft_models through the provider's batch API. A single request has no time of its own."""
+    if jobs:
+        _ensure_loaded()
+        answer_in_batches(jobs, config, log=log, resume=resume, finish=finish)

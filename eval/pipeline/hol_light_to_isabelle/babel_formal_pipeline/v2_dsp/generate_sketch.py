@@ -22,7 +22,9 @@ from .export_dsp import DEFAULT_OUTPUT as DEFAULT_INPUT, export_record
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.sketch_prompt import (
     SKETCH_PROMPT_VERSION, build_sketch_prompt,
 )
-from eval.pipeline.proof_transfer.llm import async_draft_model, call_draft_model, resolve_model_config
+from eval.pipeline.proof_transfer.llm import (
+    async_draft_model, call_batched_models, call_draft_model, resolve_model_config,
+)
 from eval.pipeline.inference.client import visible_text
 from ...context_helpers.prompts import direct_prompt_version
 
@@ -139,10 +141,11 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
                       default_output: str = DEFAULT_OUTPUT, sketch_source: str = "draft",
                       results_dir: str = RESULTS_DIR, concurrency: int = 1,
                       worker_limit: int | None = None, on_sketch_ready=None,
-                      keep_rejections: bool = False, read_answer=None) -> int:
+                      keep_rejections: bool = False, read_answer=None, batch: bool = False) -> int:
     """Generate sketches and optionally await a consumer after each saved sample.
 
     `read_answer` takes the Sketch out of an answer that is more than the Sketch itself.
+    `batch` sends all requests together through the provider's batch API, whatever the concurrency.
     """
     if samples < 1:
         raise ValueError("samples must be positive")
@@ -251,7 +254,21 @@ def generate_sketches(*, input_path: str = DEFAULT_INPUT, output_path: str | Non
     jobs = pending_jobs()
     if on_sketch_ready is None:
         jobs = (job for job in jobs if job[1] is not None)
-    if concurrency == 1 and on_sketch_ready is None:
+    if batch:
+        waiting = {result["sketch_fingerprint"]: (result, prompt) for result, prompt in jobs}
+
+        def received(identity, answer, error, seconds):
+            result, _ = waiting[identity]
+            with _sketch_attempt(result, continue_on_error):
+                if error is not None:
+                    raise error
+                _store_response(result, answer, read_answer)
+            result["sketch_duration_seconds"] = seconds
+            finish(result)
+
+        call_batched_models([(identity, prompt) for identity, (_, prompt) in waiting.items()], config,
+                            log=output.with_name("batches.jsonl"), resume=resume, finish=received)
+    elif concurrency == 1 and on_sketch_ready is None:
         for result, prompt in jobs:
             with _sketch_attempt(result, continue_on_error):
                 response = call_draft_model(system_prompt=prompt.system_prompt, user_prompt=prompt.user_prompt,

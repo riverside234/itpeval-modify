@@ -56,7 +56,7 @@ CONTROL = 'theory Control imports Main begin\nlemma "rev (rev xs) = xs" by simp\
 def theorem_source(record):
     """The part of the theorem's HOL Light file that the theorem uses.
 
-    ITPEval sends whole files, but a file of this dataset can hold hundreds of theorems.
+    ITPEval sends whole files, but a file of these datasets can hold thousands of theorems.
     """
     source = load_source(record, ContextConfig())
     return used_source(source.index, source.root)
@@ -232,7 +232,7 @@ def outcome(answer, result):
 
 
 def run_direct_translation(records, *, output, folders, config=None, llm=None, parallel=None, concurrency=1,
-                           inspect_only=False):
+                           inspect_only=False, batch=False):
     """Translate and check every theorem, or only write the requests for inspection. Return the run's summary."""
     # Theorems of one file share its parsed source.
     prompts = {key(record): translation_prompt(record) for record in sorted(records, key=lambda row: row["topic"])}
@@ -251,7 +251,8 @@ def run_direct_translation(records, *, output, folders, config=None, llm=None, p
     plan = plan_parallel(config, **(parallel or {}))
     config = replace(config, threads=plan.threads_per_worker)
     isabelle = prepare_isabelle(config, plan, output)
-    answers = collect_answers(jobs, name="translations", llm=llm, concurrency=concurrency, folders=folders, output=output)
+    answers = collect_answers(jobs, name="translations", llm=llm, concurrency=concurrency, folders=folders,
+                              output=output, batch=batch)
     results = check_all(records, answers, config=config, plan=plan, isabelle=isabelle, folders=folders, output=output)
     write_jsonl(output / "outcomes.jsonl", [outcome(*pair) for pair in zip(answers, results)])
     summary.update(verified=sum(row["verified"] for row in results), proof_parallelism=plan.metadata(),

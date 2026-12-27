@@ -38,7 +38,7 @@ def _medians(*stages):
     return ["", "Median per target for new work — " + ", ".join(timings) + "."] if timings else []
 
 
-def _cost(outcomes, summary, llm, concurrency, arm):
+def _cost(outcomes, summary, llm, sending, arm):
     all_drafts = [r["draft"] for r in outcomes if "draft" in r]
     drafts = [draft for draft in all_drafts if draft["requested"]]
     sketches = [r for r in outcomes if r["sketch_requested"]]
@@ -52,7 +52,7 @@ def _cost(outcomes, summary, llm, concurrency, arm):
              f"- Reused {reuse.get('contexts', 0)} contexts, {reused_drafts}{reuse.get('sketches', 0)} {answers} "
              f"and {reuse.get('proofs', 0)} {results}. Checked {len(checks)} {answers}.",
              f"- {'Draft and Sketch' if all_drafts else answer} model `{llm.model}` "
-             f"({llm.backend}, {llm.reasoning_effort}, concurrency {concurrency})"]
+             f"({llm.backend}, {llm.reasoning_effort}, {sending})"]
     profile = summary.get("completion_profile")
     if profile:
         model = profile["model"]
@@ -68,14 +68,14 @@ def _cost(outcomes, summary, llm, concurrency, arm):
     return lines + _medians(("Draft", drafts, "seconds"), (answer, sketches, "sketch_s"), (check, checks, "verify_s"))
 
 
-def _translation_cost(outcomes, summary, llm, concurrency):
+def _translation_cost(outcomes, summary, llm, sending):
     requests = [r for r in outcomes if r["translation_requested"]]
     builds = [r for r in outcomes if r["built"]]
     reused = sum("proof_reused_from" in r for r in outcomes)
     return ["## Work this invocation", "",
             f"- Reused {len(outcomes) - len(requests)} translations and {reused} Isabelle results. "
             f"Built {len(builds)} theories.",
-            f"- Translation model `{llm.model}` ({llm.backend}, {llm.reasoning_effort}, concurrency {concurrency})",
+            f"- Translation model `{llm.model}` ({llm.backend}, {llm.reasoning_effort}, {sending})",
             "", *USAGE_HEADER, _usage("Translation", requests),
             *_medians(("Translation", requests, "translation_s"), ("Isabelle build", builds, "verify_s")), "",
             f"- Isabelle worker limit {summary['proof_parallelism']['workers']}, "
@@ -208,8 +208,9 @@ def _targets(outcomes):
 
 
 def write_report(path, *, sample, sample_id, arm, output, duration, summary=None, outcomes=(), llm=None,
-                 workers, concurrency, error=None):
+                 workers, concurrency, batch=False, error=None):
     count, direct, finished = sample["count"], arm == ITPEVAL_ARM, arm in ANSWERS
+    sending = "Batch API" if batch else f"concurrency {concurrency}"
     mode = ("inspection" if summary and summary["inspect_only"] else "direct translation" if direct
             else "no search" if finished
             else "proof completion" if summary and "proof_completion" in summary else "native search")
@@ -255,10 +256,10 @@ def write_report(path, *, sample, sample_id, arm, output, duration, summary=None
         lines.extend(f"| {category} | {number} |" for category, number in Counter(failures).most_common())
     lines += ["", f"[Failure summary](failure/{path.name})"]
     if summary and not summary["inspect_only"] and direct:
-        lines += ["", *_translation_cost(outcomes, summary, llm, concurrency), "", *_files(files),
+        lines += ["", *_translation_cost(outcomes, summary, llm, sending), "", *_files(files),
                   "", *_translation_targets(outcomes)]
     elif summary and not summary["inspect_only"]:
-        lines += ["", *_cost(outcomes, summary, llm, concurrency, arm),
+        lines += ["", *_cost(outcomes, summary, llm, sending, arm),
                   "", f"- Schedule **{summary['schedule']}** with a shared limit of {workers} workers",
                   f"- Isabelle context worker limit {summary['context_parallelism']['workers']}"]
         if "proof_parallelism" in summary:

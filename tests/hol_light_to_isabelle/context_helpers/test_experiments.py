@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,12 +19,15 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.sketch_pro
     CLOSING, ISABELLE_OUTPUT_RULES, ISABELLE_PROOF_REQUIREMENTS, helper_rules, proof_state_rules,
 )
 from eval.pipeline.hol_light_to_isabelle.context_helpers.contracts import ContextConfig
+from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DRAFT_SKETCH
 from eval.pipeline.hol_light_to_isabelle.context_helpers.source_index import SourceIndex
 from eval.pipeline.hol_light_to_isabelle.hundred_theorems_pipeline.extract_hol_light import extract_records
+from eval.pipeline.inference import batch
 from eval.pipeline.proof_transfer import llm
 from eval.pipeline.translation.prompt import build_prompt
 from eval.sampled_evaluation import direct_translation, draft, finished_proof, original_dsp, run as runner
 from eval.sampled_evaluation.export_diagnostics import diagnostic
+from inference.fixtures import FakeBatches
 
 NATIVE = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp"
 WORKFLOW = "eval.pipeline.hol_light_to_isabelle.context_helpers.workflow"
@@ -74,10 +78,13 @@ class ExperimentTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
+        self.dataset, self.time_limit = "hundred-theorems", 1200
         self.requests, self.builds, self.checks = [], [], Counter()
         self.models = Counter()  # The requests by model and thinking level.
         self.replies = {}  # An answer or an exception for the requests that contain the key.
         self.proofs = {}  # What the Isabelle worker got, by theorem.
+        self.batches = FakeBatches(self.batched_reply)
+        self.pause = lambda seconds: None  # What a run does between two looks at its batch.
 
     def reply(self, system, user):
         stage = ("draft" if system == draft.SYSTEM_PROMPT else
@@ -93,10 +100,18 @@ class ExperimentTests(unittest.TestCase):
         return {"draft": DRAFT_TEXT, "itpeval": THEORY.format("Main", '"True" by simp'),
                 "dsp draft": SOLUTION, "dsp sketch": DSP_SKETCH}.get(stage, "by simp")
 
+    def batched_reply(self, request):
+        """The answer to one request of a batch. Batched and other requests are counted apart."""
+        effort = (request.get("reasoning") or request["output_config"])["effort"]
+        self.models["batched " + request["model"], effort] += 1
+        system, user = ([message["content"][0]["text"] for message in request["input"]] if "input" in request else
+                        (request["system"][0]["text"], request["messages"][0]["content"]))
+        return self.reply(system, user)
+
     def sent(self, stage):
         return [(system, user) for name, system, user in self.requests if name == stage]
 
-    def invoke(self, experiment, *flags, count=3, folder="main"):
+    def invoke(self, experiment, *flags, count=3, folder="main", status=0):
         test, backend = self, {"backend": "isabelle-native", "isabelle_version": "Isabelle2026",
                                "backend_fingerprint": "fixture"}
 
@@ -144,7 +159,8 @@ class ExperimentTests(unittest.TestCase):
                     return result
                 test.proofs[key(record)] = action, sketch
                 # Each command of a finished proof can take a quarter of the limit for the theorem.
-                limits = (300, 300, ()) if action == "complete" else (20, 60, HEURISTICS)
+                command = test.time_limit / 4
+                limits = (command, command, ()) if action == "complete" else (20, 60, HEURISTICS)
                 test.assertEqual(limits, (self.config.step_timeout_s, self.config.reconstruction_timeout_s, heuristics))
                 failed = "by blast" in sketch
                 step = {"mode": "completion" if action == "complete" else "search", "line": "2", "source_state": "1",
@@ -157,7 +173,7 @@ class ExperimentTests(unittest.TestCase):
             """The plain Isabelle build of the direct translation."""
             def __init__(self, config):
                 # Settings of the proof search must not reach ITPEval's check, or its saved results expire.
-                test.assertEqual((1, 1200), (config.threads, config.target_timeout_s))
+                test.assertEqual((1, test.time_limit), (config.threads, config.target_timeout_s))
 
             def encode_symbols(self, text):
                 return text.replace("\u2200", "\\<forall>")
@@ -171,15 +187,16 @@ class ExperimentTests(unittest.TestCase):
                 (directory / "build.log").write_text(error, encoding="utf-8")
                 return int(bool(error))
 
-        dataset = replace(runner.DATASETS["hundred-theorems"], results_dir=str(self.work / folder))
+        dataset = replace(runner.DATASETS[self.dataset], results_dir=str(self.work / folder))
         metadata = {"isabelle_version_banner": "Isabelle2026", "distribution_sources_sha256": "fixture"}
-        argv = ["run", "--dataset", "hundred-theorems", "--count", str(count), "--seed", "5", "--workers", "4",
+        argv = ["run", "--dataset", self.dataset, "--count", str(count), "--seed", "5", "--workers", "4",
                 "--sketch-concurrency", "2", "--experiment", experiment, *flags]
-        with patch.dict(runner.DATASETS, {"hundred-theorems": dataset}), patch.dict(
-                runner.EXTRACT, {"hundred-theorems": lambda: self.population}), patch.object(
+        with patch.dict(runner.DATASETS, {self.dataset: dataset}), patch.dict(
+                runner.EXTRACT, {self.dataset: lambda: self.population}), patch.object(
                 runner, "REPORTS", self.work / folder / "eval-res"), patch("sys.argv", argv), patch.dict(
-                "sys.modules", {"openai": SimpleNamespace(AsyncOpenAI=Api),
-                                "anthropic": SimpleNamespace(AsyncAnthropic=Claude, __version__="1.0.0")}), patch.dict(
+                "sys.modules", {name: SimpleNamespace(**client, **vars(self.batches.modules[name])) for name, client in {
+                    "openai": {"AsyncOpenAI": Api}, "anthropic": {"AsyncAnthropic": Claude}}.items()}), patch.object(
+                batch, "time", SimpleNamespace(monotonic=time.monotonic, sleep=self.pause)), patch.dict(
                 os.environ, {"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"}), patch(
                 WORKFLOW + ".prepare_batch", side_effect=lambda cfg, records, plan: (cfg, backend, Native)), patch(
                 NATIVE + ".parallel.available_cpus", return_value=60), patch(
@@ -187,12 +204,12 @@ class ExperimentTests(unittest.TestCase):
                 runner.DspConfig, "metadata", return_value=metadata), patch.object(
                 direct_translation, "build_sessions", side_effect=lambda cfg, sessions, plan: self.checks.update(sessions)), patch.object(
                 direct_translation, "NativeSearch", Build):
-            self.assertEqual(0, runner.main())
+            self.assertEqual(status, runner.main())
         self.run = self.work / folder / "context_helpers" / "sampled" / f"n{count}-seed-5"
         suffix = "-staged" if "--staged" in flags else "-inspection" if "--inspect-only" in flags else ""
         suffix = "-claude-sonnet-5-5" * ("claude-sonnet-5-5" in flags) + suffix
         report = self.work / folder / "eval-res" / (
-            f"hundred-theorems-n{count}-seed-5-{'expand' if experiment == 'sketch' else experiment}{suffix}.md")
+            f"{self.dataset}-n{count}-seed-5-{'expand' if experiment == 'sketch' else experiment}{suffix}.md")
         failures = report.parent / "failure" / report.name
         return report.read_text(encoding="utf-8"), failures.read_text(encoding="utf-8")
 
@@ -214,6 +231,46 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(1, len(ids))
         self.assertEqual(3, len({tuple(target) for target in samples[0]}))
         self.assertEqual(6, self.checks["context"])  # Three in each folder. The experiments share them.
+
+    def test_every_dataset_runs_every_experiment(self):
+        # The theorems of most-match get more time in its config.
+        for self.dataset, topic, self.time_limit in (("babel-formal", "lattice_like", 1200), ("most-match", "Cross3", 1800)):
+            with self.subTest(dataset=self.dataset):
+                self.population = runner.EXTRACT[self.dataset](topic=topic)
+                self.requests, ids = [], set()
+                self.checks.clear()
+                for name in runner.EXPERIMENTS:
+                    report, _ = self.invoke(name, folder=self.dataset)
+                    self.assertIn(f"# {self.dataset} · ", report)
+                    self.assertIn("**3/3 (100.0%)**", report)
+                    ids.add(re.search(r"Sample `(\w+)`", report)[1])
+                self.assertEqual(1, len(ids))
+                self.assertEqual(3, self.checks["context"])  # The experiments share them.
+                records = {row["target_key"]: row for row in read_jsonl(self.run / "records.jsonl")}
+
+                direct, drafts = self.sent("sketch")[:3], self.sent("sketch")[3:]
+                self.assertEqual({user.rpartition("\n\n")[0] for _, user in direct},
+                                 {user.rpartition("\n\n")[0] for _, user in self.sent("draft")})
+                self.assertEqual(3, len(drafts))
+                for _, user in drafts:
+                    self.assertIn(DRAFT_TEXT, user)
+                    self.assertNotIn("HOL LIGHT", user)
+                    self.assertIn(user[:user.index("MATHEMATICAL PROOF DRAFT")], {
+                        text[:text.index("SELECTED HOL LIGHT STATEMENT")] for _, text in direct})
+                self.assertEqual({DRAFT_SKETCH[row["source"]].prompt_version for row in records.values()}, {
+                    row["sketch_prompt_version"] for row in read_jsonl(self.run / "draft" / "sketches.jsonl")})
+                self.assertEqual({f"{finished_proof.DIRECT_TASK}\n\n{finished_proof.given_statement(row)}"
+                                  for row in records.values()}, {user for _, user in self.sent("atp")})
+                for stage in ("dsp draft", "dsp sketch"):
+                    self.assertEqual(3, sum(finished_proof.given_statement(row) in user and row["hol_light_proof"] not in user
+                                            for _, user in self.sent(stage) for row in records.values()))
+                for stage in ("itpeval", "itpeval-statement"):
+                    for _, user in self.sent(stage):
+                        name = re.search(r'proof of "(\w+)"', user)[1]
+                        row, = (row for row in records.values() if row["hol_light_target_name"] == name)
+                        self.assertIn(row["hol_light_proof"], user)
+                        self.assertEqual(stage != "itpeval", row["isabelle_statement"].strip() in user)
+                    self.assertEqual(3, len(self.sent(stage)))
 
     def test_another_model_gets_the_same_requests_and_keeps_its_own_results(self):
         reports = {name: self.invoke(name)[0] for name in runner.EXPERIMENTS}
@@ -237,6 +294,57 @@ class ExperimentTests(unittest.TestCase):
             for name in runner.EXPERIMENTS:
                 self.invoke(name, *flags)
         self.assertFalse(self.requests)  # Each model finds its own answers.
+
+    def test_batches_hold_the_same_requests_and_share_the_answers(self):
+        def results(name, suffix=""):
+            return {target: (row["verified"], row["input_tokens"], row["output_tokens"], row.get("sketch_sha256"))
+                    for target, row in self.outcomes({"sketch": "expand"}.get(name, name) + suffix).items()}
+
+        for name in runner.EXPERIMENTS:
+            self.assertIn("(api, medium, concurrency 2)", self.invoke(name)[0])
+        expected, normal = {name: results(name) for name in runner.EXPERIMENTS}, sorted(self.requests)
+        for model, flags in {"gpt-6.1-terra": [], "claude-sonnet-5-5": ["--model", "claude-sonnet-5-5"]}.items():
+            with self.subTest(model=model):
+                self.requests = []
+                self.models.clear()
+                self.batches.sent.clear()
+                for name in runner.EXPERIMENTS:
+                    report, _ = self.invoke(name, *flags, "--batch", folder="batched")
+                    self.assertIn("(api, medium, Batch API)", report)
+                    self.assertEqual(expected[name], results(name, "-claude-sonnet-5-5" * bool(flags)))
+                self.assertEqual(normal, sorted(self.requests))
+                self.assertEqual({("batched " + model, "medium"): 24}, dict(self.models))  # Nothing on the normal API.
+                self.assertEqual([3] * 8, [len(requests) for requests in self.batches.sent.values()])
+        self.requests = []
+        for name in ("dsp", "atp", "itpeval"):  # A batched answer counts for a normal run and the other way round.
+            self.invoke(name, folder="batched")
+            self.invoke(name, "--batch")
+        self.assertFalse(self.requests)
+
+    def test_a_stopped_run_with_batches_goes_on_where_it_was(self):
+        def stop(seconds):
+            raise KeyboardInterrupt
+
+        waiting, self.pause = self.pause, stop
+        self.replies = {"valid_countings:": None}  # One Draft gets no answer.
+        report, _ = self.invoke("dsp", "--batch", count=4, status=130)
+        self.assertIn("Interrupted", report)
+        self.assertEqual({"context": 4}, dict(self.checks))
+        self.invoke("dsp", "--batch", count=4, status=130)  # The Drafts are there now, and the Sketches are on the way.
+        self.assertEqual([4, 3], [len(requests) for requests in self.batches.sent.values()])
+        self.pause = waiting
+        # The failed Draft is sent again, and the batch with the other Sketches is picked up.
+        self.replies = {}
+        report, failures = self.invoke("dsp", "--batch", count=4)
+        self.assertEqual([4, 3, 1, 1], [len(requests) for requests in self.batches.sent.values()])
+        self.assertIn("All 4 targets verified.", failures)
+        self.assertIn("Verified **4/4 (100.0%)**", report)
+        # Only the theorem without a Draft has its context checked again, as with the normal API.
+        self.assertEqual({"context": 5, "search": 4}, dict(self.checks))
+        self.assertEqual({None}, {row["sketch_s"] for row in self.outcomes("dsp").values()})
+        self.assertNotIn("Draft 0.0 s", report)
+        self.invoke("dsp", "--batch", "--no-resume", count=4)
+        self.assertEqual([4, 3, 1, 1, 4, 4], [len(requests) for requests in self.batches.sent.values()])
 
     def test_itpeval_sends_its_own_prompt_once_and_only_builds_the_answer(self):
         limit = RuntimeError("PRIVATE_PROVIDER_BODY")
@@ -522,7 +630,6 @@ class ExperimentTests(unittest.TestCase):
 
     def test_unsuitable_options_are_refused(self):
         for message, flags in {
-            "needs --dataset hundred-theorems": ["--dataset", "babel-formal", "--experiment", "draft"],
             "does not use --proof-completion, --staged": ["--experiment", "itpeval", "--staged", "--proof-completion"],
             "--experiment atp does not use --helper-config": ["--experiment", "atp", "--helper-config", "helper.json"],
             "--experiment dsp does not use --proof-completion": ["--experiment", "dsp", "--proof-completion"],
@@ -530,6 +637,9 @@ class ExperimentTests(unittest.TestCase):
             "selects no references to inspect": ["--experiment", "dsp", "--inspect-only"],
             "not allowed with argument --model": ["--model", "claude-sonnet-5-5", "--llm-config", "profile.json"],
             "invalid choice: 'gpt-9'": ["--model", "gpt-9"],
+            "--inspect-only sends no requests": ["--inspect-only", "--batch"],
+            "--batch needs an OpenAI or Claude model": [
+                "--batch", "--llm-config", "eval/configs/inference/qwen_vllm.example.json"],
         }.items():
             errors = io.StringIO()
             with self.subTest(flags=flags), redirect_stderr(errors), patch(

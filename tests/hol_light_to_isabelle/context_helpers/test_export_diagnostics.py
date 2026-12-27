@@ -100,6 +100,17 @@ class DiagnosticsExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no results in"):
             module.export_diagnostics(self.run / "missing/verified.jsonl", self.output)
 
+    def test_finds_a_run_by_the_name_of_its_report(self):
+        name = "hundred-theorems-n325-seed-42-expand"
+        self.assertEqual(module.run_results(dataset="hundred-theorems", count=325, seed=42), module.named_results(name))
+        self.assertEqual(module.named_results(name), module.named_results(name + ".md"))
+        with self.assertRaisesRegex(ValueError, "not the name of a run"):
+            module.named_results("n325-seed-42")
+        completed = write_jsonl(self.run / "proof-completion/verified.jsonl", [saved_record("bad", verified=True)])
+        with patch.object(module, "sample_folder", return_value=self.run.parent):
+            for suffix, path in (("", self.verified), ("-proof-completion", completed)):
+                self.assertEqual(path, module.named_results("hundred-theorems-n2-seed-1-expand" + suffix))
+
     def test_failed_only(self):
         _, rows = module.export_diagnostics(self.verified, self.output, failed_only=True)
         self.assertEqual([row["target"][3] for row in rows], ["bad"])

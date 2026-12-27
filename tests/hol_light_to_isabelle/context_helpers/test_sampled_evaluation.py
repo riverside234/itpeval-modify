@@ -334,9 +334,18 @@ class SampledEvaluationTests(unittest.TestCase):
             results = read_jsonl(base / "proof-completion-muse-glimmer-xhigh" / "verified.jsonl")
             self.assertNotIn("PRIVATE_REASONING", str(results))
             self.assertTrue(all(row["verified"] for row in results))
-            with patch("sys.argv", [*args, "--count", "3", "--proof-completion"]):
+
+            def batched(jobs, config, *, finish, **options):
+                for identity, _ in jobs:
+                    activity["sketch"] += 1
+                    finish(identity, "by simp", None, None)
+
+            # The batch holds the Sketch requests only. Completion still asks the local model.
+            with patch("sys.argv", [*args, "--count", "3", "--proof-completion", "--batch"]), patch(
+                    NATIVE + ".generate_sketch.call_batched_models", batched):
                 self.assertEqual(0, runner.main())
             self.assertEqual(3, activity["complete"])
+            self.assertEqual(3, len([path for path, _ in state["calls"] if path == "/v1/chat/completions"]))
             self.assertEqual(3, activity["sketch"])
             # The baseline ran twice. The completion arm only added one search.
             self.assertEqual(5, activity["search"])
@@ -529,7 +538,15 @@ class SampledEvaluationTests(unittest.TestCase):
             self.assertEqual(1, activity["sketch"])
             self.assertEqual(3, activity["complete"])
 
-            with patch("sys.argv", [*argv, "--proof-completion", "--completion-llm-config", "sketch", "--staged", "--no-resume"]):
+            def batched(jobs, config, *, finish, **options):
+                (identity, prompt), = jobs
+                self.assertNotIn("TASK: ", prompt.user_prompt)
+                activity["sketch"] += 1
+                finish(identity, "by simp", None, None)
+
+            # With --batch, the same model answers the completion requests through the normal API.
+            with patch("sys.argv", [*argv, "--proof-completion", "--completion-llm-config", "sketch", "--staged", "--batch",
+                                    "--no-resume"]), patch(NATIVE + ".generate_sketch.call_batched_models", batched):
                 self.assertEqual(0, runner.main())
 
         output = self.work / "context_helpers" / "sampled" / "n1-seed-8" / "expand"

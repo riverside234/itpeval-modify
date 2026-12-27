@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 from eval.pipeline.inference.config import QWEN_MODEL, QWEN_REVISION
 
@@ -104,3 +105,118 @@ def fake_vllm(directory: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+class FakeBatches:
+    """The batch endpoints of OpenAI and Claude without a network.
+
+    `reply(request)` gives the answer to one request: its text, a whole result in the provider's format, or None for
+    no result at all.
+    """
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.sent = {}  # The requests of every batch by custom_id.
+        self.files, self.ended = {}, set()
+        self.refusals = []  # Error codes with which OpenAI refuses the next batches.
+        self.trouble = []  # Exceptions of the next looks at a batch.
+        self.connection_error = type("APIConnectionError", (Exception,), {})
+        self.modules = {"openai": self.sdk(OpenAI=self.openai), "anthropic": self.sdk(Anthropic=self.claude)}
+
+    def sdk(self, **names):
+        return SimpleNamespace(APIConnectionError=self.connection_error, __version__="1.0.0", **names)
+
+    def client(self, **endpoints):
+        return type("Client", (), {"__enter__": lambda client: client, "__exit__": lambda client, *error: None,
+                                   **endpoints})()
+
+    def new(self, requests):
+        batch_id = f"batch_{len(self.sent) + 1}"
+        self.sent[batch_id] = requests
+        return SimpleNamespace(id=batch_id)
+
+    def look(self, batch_id):
+        """A batch ends after the first look at it."""
+        if self.trouble:
+            raise self.trouble.pop(0)
+        if batch_id not in self.sent:
+            raise http_error(404)
+        ended = batch_id in self.ended
+        self.ended.add(batch_id)
+        return ended
+
+    def results(self, batch_id):
+        found = {name: self.reply(request) for name, request in reversed(self.sent[batch_id].items())}
+        return {name: answer for name, answer in found.items() if answer is not None}
+
+    def openai(self, **options):
+        def upload(*, file, purpose):
+            assert purpose == "batch"
+            self.files["input"] = file[1]
+            return SimpleNamespace(id="input")
+
+        def create(*, input_file_id, endpoint, completion_window):
+            assert (endpoint, completion_window) == ("/v1/responses", "24h")
+            rows = [json.loads(line) for line in self.files[input_file_id].decode("utf-8").splitlines()]
+            assert {(row["method"], row["url"]) for row in rows} == {("POST", endpoint)}
+            batch = self.new({row["custom_id"]: row["body"] for row in rows})
+            if self.refusals and (code := self.refusals.pop(0)):
+                self.files[batch.id] = code
+            return batch
+
+        def retrieve(batch_id):
+            batch = SimpleNamespace(id=batch_id, status="in_progress", request_counts=None, errors=None,
+                                    output_file_id=None, error_file_id=None)
+            if not self.look(batch_id):
+                return batch
+            total = len(self.sent[batch_id])
+            batch.request_counts = SimpleNamespace(total=total, completed=total, failed=0)
+            if code := self.files.get(batch_id):
+                batch.status = "failed"
+                batch.errors = SimpleNamespace(data=[SimpleNamespace(code=code, message="PRIVATE org-123")])
+                return batch
+            batch.status, lines = "completed", {"output": "", "error": ""}
+            for name, answer in self.results(batch_id).items():
+                if isinstance(answer, str):
+                    answer = {"response": {"status_code": 200, "body": {
+                        "id": "resp", "status": "completed", "usage": {"input_tokens": 10, "output_tokens": 2},
+                        "output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}}}
+                kind = "output" if (answer.get("response") or {}).get("status_code") == 200 else "error"
+                lines[kind] += json.dumps({"custom_id": name, "response": None, "error": None, **answer},
+                                          ensure_ascii=False) + "\n"
+            for kind, text in lines.items():
+                if text:
+                    self.files[f"{batch_id}-{kind}"] = text.encode("utf-8")
+                    setattr(batch, f"{kind}_file_id", f"{batch_id}-{kind}")
+            return batch
+
+        return self.client(files=SimpleNamespace(
+            create=upload, content=lambda name: SimpleNamespace(content=self.files[name])),
+            batches=SimpleNamespace(create=create, retrieve=retrieve))
+
+    def claude(self, **options):
+        def create(*, requests):
+            return self.new({row["custom_id"]: row["params"] for row in requests})
+
+        def retrieve(batch_id):
+            ended = self.look(batch_id)
+            return SimpleNamespace(id=batch_id, processing_status="ended" if ended else "in_progress",
+                                   results_url="results" if ended else None)
+
+        def results(batch_id):
+            for name, answer in self.results(batch_id).items():
+                if isinstance(answer, str):
+                    answer = {"stop_reason": "end_turn", "content": [{"type": "text", "text": answer}],
+                              "usage": {"input_tokens": 3, "cache_read_input_tokens": 7, "output_tokens": 2}}
+                if isinstance(answer, dict):
+                    answer = SimpleNamespace(type="succeeded", message=answer)
+                yield SimpleNamespace(custom_id=name, result=answer)
+
+        return self.client(messages=SimpleNamespace(batches=SimpleNamespace(
+            create=create, retrieve=retrieve, results=results)))
+
+
+def http_error(status):
+    error = RuntimeError("PRIVATE_PROVIDER_BODY")
+    error.status_code = status
+    return error
