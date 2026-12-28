@@ -27,10 +27,12 @@ from eval.pipeline.proof_transfer import llm
 from eval.pipeline.translation.prompt import build_prompt
 from eval.sampled_evaluation import direct_translation, draft, finished_proof, original_dsp, run as runner
 from eval.sampled_evaluation.export_diagnostics import diagnostic
+from eval.sampled_evaluation.statement_context import statement_context
 from inference.fixtures import FakeBatches
 
 NATIVE = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp"
 WORKFLOW = "eval.pipeline.hol_light_to_isabelle.context_helpers.workflow"
+FOLDERS = {"sketch": "expand", **runner.REVISED}  # The other experiments are the names of their folders.
 DRAFT_TEXT = "### Step 1\nClaim: the counts agree\nJustification: induction on a and b"
 THEORY = "theory Ballot imports {} begin\nlemma ballot: {}\nend"
 # Answers to the DSP prompts can go on with the marks of the examples and repeat the theorem.
@@ -209,12 +211,15 @@ class ExperimentTests(unittest.TestCase):
         suffix = "-staged" if "--staged" in flags else "-inspection" if "--inspect-only" in flags else ""
         suffix = "-claude-sonnet-5-5" * ("claude-sonnet-5-5" in flags) + suffix
         report = self.work / folder / "eval-res" / (
-            f"{self.dataset}-n{count}-seed-5-{'expand' if experiment == 'sketch' else experiment}{suffix}.md")
+            f"{self.dataset}-n{count}-seed-5-{FOLDERS.get(experiment, experiment)}{suffix}.md")
         failures = report.parent / "failure" / report.name
         return report.read_text(encoding="utf-8"), failures.read_text(encoding="utf-8")
 
-    def outcomes(self, arm):
-        return {row["target"][3]: row for row in read_jsonl(self.run / arm / "outcomes.jsonl")}
+    def results(self, experiment, name, suffix=""):
+        return read_jsonl(self.run / (FOLDERS.get(experiment, experiment) + suffix) / name)
+
+    def outcomes(self, experiment, suffix=""):
+        return {row["target"][3]: row for row in self.results(experiment, "outcomes.jsonl", suffix)}
 
     def test_every_experiment_evaluates_the_same_theorems_in_the_same_order(self):
         samples, ids = [], set()
@@ -223,8 +228,7 @@ class ExperimentTests(unittest.TestCase):
             for experiment in experiments:
                 report, _ = self.invoke(experiment, folder=folder)
                 ids.add(re.search(r"Sample `(\w+)`", report)[1])
-                samples.append([row["target"] for row in read_jsonl(
-                    self.run / {"sketch": "expand"}.get(experiment, experiment) / "outcomes.jsonl")])
+                samples.append([row["target"] for row in self.results(experiment, "outcomes.jsonl")])
             self.assertEqual([list(key(row)) for row in read_jsonl(self.run / "records.jsonl")], samples[-1])
             self.assertFalse(list(self.run.glob("*.tmp")))
         self.assertEqual([samples[0]] * 7, samples)
@@ -259,11 +263,16 @@ class ExperimentTests(unittest.TestCase):
                         text[:text.index("SELECTED HOL LIGHT STATEMENT")] for _, text in direct})
                 self.assertEqual({DRAFT_SKETCH[row["source"]].prompt_version for row in records.values()}, {
                     row["sketch_prompt_version"] for row in read_jsonl(self.run / "draft" / "sketches.jsonl")})
-                self.assertEqual({f"{finished_proof.DIRECT_TASK}\n\n{finished_proof.given_statement(row)}"
-                                  for row in records.values()}, {user for _, user in self.sent("atp")})
-                for stage in ("dsp draft", "dsp sketch"):
-                    self.assertEqual(3, sum(finished_proof.given_statement(row) in user and row["hol_light_proof"] not in user
-                                            for _, user in self.sent(stage) for row in records.values()))
+                for stage, uses in {"atp": 1, "dsp draft": 1, "dsp sketch": 2}.items():
+                    users = [user for _, user in self.sent(stage)]
+                    self.assertEqual(3, len(users))
+                    for row in records.values():
+                        definitions, statement = statement_context(row)[0], finished_proof.given_statement(row)
+                        self.assertTrue(definitions)
+                        theorem = f"{finished_proof.DEFINITIONS}\n\n{definitions}\n\nTheorem:\n{statement}"
+                        user, = (user for user in users if theorem in user)
+                        self.assertEqual((1, uses), (user.count(definitions), user.count(statement)))
+                        self.assertNotIn(row["hol_light_proof"], user)
                 for stage in ("itpeval", "itpeval-statement"):
                     for _, user in self.sent(stage):
                         name = re.search(r'proof of "(\w+)"', user)[1]
@@ -283,8 +292,7 @@ class ExperimentTests(unittest.TestCase):
             self.assertIn("Model **claude-sonnet-5-5** · Thinking level **medium**", report)
             self.assertIn("| 3 | 30 | 21 | 6 | 3/3 |", report)  # Input includes the cached tokens.
             self.assertEqual(*(re.search(r"Sample `(\w+)`", text)[1] for text in (before, report)))
-            arm = {"sketch": "expand"}.get(name, name)
-            self.assertEqual(self.outcomes(arm).keys(), self.outcomes(arm + "-claude-sonnet-5-5").keys())
+            self.assertEqual(self.outcomes(name).keys(), self.outcomes(name, "-claude-sonnet-5-5").keys())
         self.assertEqual(first, sorted(self.requests))
         self.assertEqual(24, self.models["claude-sonnet-5-5", "medium"])
         self.assertEqual(3, self.checks["context"])  # The experiments and the models share the context checks.
@@ -298,7 +306,7 @@ class ExperimentTests(unittest.TestCase):
     def test_batches_hold_the_same_requests_and_share_the_answers(self):
         def results(name, suffix=""):
             return {target: (row["verified"], row["input_tokens"], row["output_tokens"], row.get("sketch_sha256"))
-                    for target, row in self.outcomes({"sketch": "expand"}.get(name, name) + suffix).items()}
+                    for target, row in self.outcomes(name, suffix).items()}
 
         for name in runner.EXPERIMENTS:
             self.assertIn("(api, medium, concurrency 2)", self.invoke(name)[0])
@@ -491,7 +499,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual((1, 1), (len(self.sent("draft")), len(self.sent("sketch"))))
         self.assertIn("All 4 targets verified.", failures)
 
-    def test_atp_shows_the_statement_alone_and_runs_the_proof_as_it_stands(self):
+    def test_atp_shows_the_statement_with_its_definitions_and_runs_the_proof_as_it_stands(self):
         limit = RuntimeError("PRIVATE_PROVIDER_BODY")
         limit.status_code = 429
         self.replies = {
@@ -501,9 +509,17 @@ class ExperimentTests(unittest.TestCase):
             "valid_countings_Suc_Suc:": limit,
         }
         report, failures = self.invoke("atp", count=4)
-        statements = {row["isabelle_statement"] for row in self.population}
-        self.assertEqual({(finished_proof.DIRECT_SYSTEM, finished_proof.DIRECT_TASK + "\n\n" + text) for text in statements},
-                         set(self.sent("atp")))
+        shown = {}
+        for system, user in self.sent("atp"):
+            self.assertEqual(finished_proof.DIRECT_SYSTEM, system)
+            task, definitions = user.split(f"\n\n{finished_proof.DEFINITIONS}\n\n")
+            self.assertEqual(finished_proof.DIRECT_TASK, task)
+            definitions, statement = definitions.split("\n\nTheorem:\n")
+            shown[statement] = definitions
+            self.assertNotRegex(definitions, r"lemma|theorem|\bby\b|proof|sorry|\(\*|HOL Light|imports|all_countings_set")
+        self.assertEqual({row["isabelle_statement"] for row in self.population}, shown.keys())
+        definitions, = (text for statement, text in shown.items() if statement.startswith("lemma valid_countings:"))
+        self.assertRegex(definitions, r'\Adatatype vote = A \| B\n\ndefinition\n  "valid_countings a b =[^"]+"\Z')
         self.assertEqual({"context": 4, "complete": 2}, dict(self.checks))
         self.assertEqual(4, len(self.requests))
         self.assertEqual({"using assms by simp", "proof (cases a)\n  by blast\nqed"},
@@ -516,7 +532,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertIn("Verified **1/4 (25.0%)** · Failed **3** · Blocked before the request **0**", report)
         self.assertIn("A pass proves the reference theorem.", report)
         self.assertIn("| Proof | 4 | 30 |", report)
-        self.assertIn("- Proof prompt `direct_proof_p1`", report)
+        self.assertIn("- Proof prompt `direct_proof_p2`", report)
         self.assertIn("/all_countings` | Pass | new | new |", report)
         self.assertIn("## Isabelle proof check · `proof_step_failure` (1)", failures)
         self.assertIn("/valid_countings` (proof line 2)", failures)
@@ -524,9 +540,9 @@ class ExperimentTests(unittest.TestCase):
         self.assertIn("## Proof generation · `proof_error` (1)", failures)
         self.assertIn("HTTP 429", failures)
         self.assertNotRegex(report + failures, "(?i)sketch|draft|source helper|PRIVATE")
-        exported = {row["target_key"]: diagnostic(row) for row in read_jsonl(self.run / "atp" / "verified.jsonl")}
+        exported = {row["target_key"]: diagnostic(row) for row in self.results("atp", "verified.jsonl")}
         self.assertEqual("using assms by simp", exported["all_countings"]["isabelle_sketch"])
-        self.assertNotIn("isabelle_references", exported["valid_countings"])  # The request showed none.
+        self.assertEqual(definitions, exported["valid_countings"]["isabelle_references"])
         self.assertNotIn("helper_lemmas", exported["valid_countings"])
 
         self.requests, self.replies = [], {}
@@ -534,6 +550,29 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(1, len(self.requests))  # Only the request that failed.
         self.assertEqual(3, self.checks["complete"])
         self.assertIn("Reused 4 contexts, 3 proofs and 2 Isabelle results. Checked 1 proofs.", report)
+
+    def test_a_statement_without_definitions_stands_alone(self):
+        row = {"isabelle_statement": 'lemma a: "n = n"', "isabelle_proof_prefix": ""}
+        self.assertEqual(f'{finished_proof.DIRECT_TASK}\n\nlemma a: "n = n"',
+                         finished_proof.DirectProof.prompt(finished_proof.DirectProof, row).user_prompt)
+        self.assertEqual('Informal:\n(*### Problem\n\nlemma a: "n = n"\n\n### Solution', original_dsp.problem(row))
+
+    def test_results_of_the_first_prompts_stay_as_they_are(self):
+        for name in runner.REVISED:
+            self.invoke(name)
+            # As if these were the results of the first prompts.
+            (self.run / runner.REVISED[name]).rename(self.run / name)
+            for path in (self.work / "main" / "eval-res").rglob(f"*-{runner.REVISED[name]}.md"):
+                path.rename(path.with_name(path.name.replace(runner.REVISED[name], name)))
+        saved = {path: path.read_bytes() for path in self.work.rglob("*") if path.is_file()}
+        self.assertEqual(4, sum(path.suffix == ".md" for path in saved))
+        sent, self.requests = sorted(self.requests), []
+        for name in runner.REVISED:
+            self.invoke(name)
+        self.assertEqual(sent, sorted(self.requests))  # No earlier answer counts for the new prompts.
+        self.assertEqual(3, self.checks["context"])  # The context checks do.
+        self.assertEqual(saved, {path: path.read_bytes() for path in saved})
+        self.assertEqual(4, len(list((self.work / "main" / "eval-res").rglob("*-p2.md"))))
 
     def test_itpeval_with_the_statement_adds_the_isabelle_side_of_the_pipeline(self):
         for name in ("sketch", "itpeval", "itpeval-statement"):
@@ -555,11 +594,11 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(1, sum(f"\n~~~\n{context}\n~~~\n" in text and f"\n~~~\n{statement}\n~~~\n" in text
                                     for text in pipeline))
             self.assertIn(statement, {row["isabelle_statement"] for row in self.population})
-        rows = read_jsonl(self.run / "itpeval-statement" / "verified.jsonl")
+        rows = self.results("itpeval-statement", "verified.jsonl")
         self.assertTrue(all(row["verified"] and row["isabelle_prompt_context"] for row in rows))
         self.assertFalse([row for row in rows if "source_helper_bundle" in row])
 
-    def test_original_dsp_starts_from_the_statement_alone(self):
+    def test_original_dsp_starts_from_the_statement_and_its_definitions(self):
         report, _ = self.invoke("dsp")
         self.assertEqual({"context": 3, "search": 3}, dict(self.checks))
         self.assertEqual({("search", DSP_PROOF)}, set(self.proofs.values()))  # Without the repeated theorem.
@@ -568,14 +607,16 @@ class ExperimentTests(unittest.TestCase):
         self.assertIn("| Draft | 3 | 30 |", report)
         self.assertIn("| Sketch | 3 | 30 |", report)
         self.assertNotIn("Source helper", report)
-        records = {row["isabelle_statement"]: row for row in read_jsonl(self.run / "dsp" / "inputs.jsonl")}
+        self.assertIn("- Draft prompt `dsp_draft_p2`\n- Sketch prompt `dsp_sketch_p2`", report)
+        records = {row["isabelle_statement"]: row for row in self.results("dsp", "inputs.jsonl")}
         pool, seen = original_dsp.all_examples(), set()
         for stage in ("dsp draft", "dsp sketch"):
             self.assertEqual(3, len(self.sent(stage)))
             for _, user in self.sent(stage):
                 *examples, theorem = user.split("Informal:\n")[1:]
-                statement = theorem.removeprefix("(*### Problem\n\n").partition("\n\n### Solution")[0]
+                definitions, statement = theorem.partition("\n\n### Solution")[0].split("\n\nTheorem:\n")
                 record = records[statement]
+                self.assertEqual(f"(*### Problem\n\n{finished_proof.DEFINITIONS}\n\n{statement_context(record)[0]}", definitions)
                 chosen = [text.removeprefix("Informal:\n") for text in original_dsp.examples_for(record)]
                 shown = [text.partition("Formal:")[0] if stage == "dsp draft" else text for text in chosen]
                 self.assertEqual(shown, [text.removesuffix("Example:\n").rstrip("\n") if stage == "dsp sketch"
@@ -625,8 +666,7 @@ class ExperimentTests(unittest.TestCase):
                 report, _ = self.invoke(experiment, "--inspect-only")
                 self.assertFalse(self.requests or self.builds)
                 self.assertIn("Offline inspection prepared 3 targets.", report)
-                self.assertEqual(3, sum(marker in row["user"] for row in read_jsonl(
-                    self.run / experiment / "inspection.jsonl")))
+                self.assertEqual(3, sum(marker in row["user"] for row in self.results(experiment, "inspection.jsonl")))
 
     def test_unsuitable_options_are_refused(self):
         for message, flags in {
@@ -634,7 +674,7 @@ class ExperimentTests(unittest.TestCase):
             "--experiment atp does not use --helper-config": ["--experiment", "atp", "--helper-config", "helper.json"],
             "--experiment dsp does not use --proof-completion": ["--experiment", "dsp", "--proof-completion"],
             "same references as --experiment sketch": ["--experiment", "draft", "--inspect-only"],
-            "selects no references to inspect": ["--experiment", "dsp", "--inspect-only"],
+            "the same definitions as --experiment atp": ["--experiment", "dsp", "--inspect-only"],
             "not allowed with argument --model": ["--model", "claude-sonnet-5-5", "--llm-config", "profile.json"],
             "invalid choice: 'gpt-9'": ["--model", "gpt-9"],
             "--inspect-only sends no requests": ["--inspect-only", "--batch"],

@@ -27,7 +27,7 @@ from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DATASET
 from eval.pipeline.hol_light_to_isabelle.context_helpers.prompts import BUNDLE_FIELD
 
 from .reuse import rows, sibling_samples
-from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, MODELS, experiment_arm, results_folder
+from .run import DEFAULT_DRAFT_MODEL, EXPERIMENTS, MODELS, experiment_folder, results_folder
 
 DEFAULT_DIR = "eval-res/failure"
 SUFFIX = "-diagnostics.jsonl"
@@ -108,7 +108,7 @@ def sample_folder(dataset, sample):
 def run_results(*, dataset, count, seed, experiment="sketch", model=DEFAULT_DRAFT_MODEL):
     """The verified.jsonl of the run that these options of eval.sampled_evaluation.run started."""
     context = context_arm(mode="expand", native=False, cross_file=False)
-    return (sample_folder(dataset, f"n{count}-seed-{seed}") / results_folder(experiment_arm(experiment, context), model)
+    return (sample_folder(dataset, f"n{count}-seed-{seed}") / results_folder(experiment_folder(experiment, context), model)
             / "verified.jsonl")
 
 

@@ -53,11 +53,15 @@ EXTRACT = {
 EXPERIMENTS = {
     "sketch": "the pipeline (default)",
     "draft": "the pipeline with a mathematical Draft between the HOL Light proof and the Sketch",
-    "dsp": "the original Draft, Sketch, and Prove from the Isabelle statement alone, with this pipeline's search",
-    "atp": "one request for the proof of the Isabelle statement alone, without search",
+    "dsp": "the original Draft, Sketch, and Prove from the Isabelle statement and its definitions, with this "
+           "pipeline's search",
+    "atp": "one request for the proof of the Isabelle statement, given with its definitions, without search",
     "itpeval": "ITPEval's one-step translation without context, Sketch or search",
     "itpeval-statement": "ITPEval's translation of the proof for the given Isabelle statement and context",
 }
+# The first prompts of these two showed the statement alone. The results of the second ones have their own folders
+# and reports, so that the earlier results stay as they are.
+REVISED = {"dsp": "dsp-p2", "atp": "atp-p2"}
 UNUSED_OPTIONS = {
     "dsp": ("helper_config", "proof_completion"),
     "atp": ("helper_config", "proof_completion"),
@@ -181,13 +185,17 @@ def load_sample(run, *, dataset, count, seed):
 
 
 def experiment_arm(experiment, context):
-    """The folder of an experiment. The first two are named after the way they select their context."""
+    """The name of an experiment in its results. The first two are named after the way they select their context."""
     return {"sketch": context, "draft": draft_arm(context)}.get(experiment, experiment)
 
 
-def results_folder(arm, model):
+def experiment_folder(experiment, context):
+    return REVISED.get(experiment, experiment_arm(experiment, context))
+
+
+def results_folder(name, model):
     """The default model has the plain folder names. Every other choice of --model has its own folders."""
-    return arm if model == DEFAULT_DRAFT_MODEL or model not in MODELS else f"{arm}-{model}"
+    return name if model == DEFAULT_DRAFT_MODEL or model not in MODELS else f"{name}-{model}"
 
 
 def native_config_path(dataset):
@@ -207,12 +215,12 @@ def run(args):
     context = context_arm(mode="expand", native=False, cross_file=helper.cross_file)
     arm = experiment_arm(args.experiment, context)
     profile = args.llm_config or MODELS[args.model]
-    folder = arm  # An inspection sends no request, so it is the same for every model.
+    folder = experiment_folder(args.experiment, context)  # An inspection is the same for every model.
     if not args.inspect_only:
         model = resolve_model_config(profile, dry_run=True)
         if args.batch and model.backend != "api":
             raise ValueError(f"--batch needs an OpenAI or Claude model, and {model.model} runs on a local server")
-        folder = results_folder(arm, model.model)
+        folder = results_folder(folder, model.model)
     output = repo_path(run_dir / folder)
     use_completion = args.proof_completion and not args.inspect_only
     proof_output = verification_directory(output, use_completion)
@@ -238,10 +246,11 @@ def run(args):
             llm = resolve_model_config(profile)
             print(f"Model {llm.model}, thinking level {llm.reasoning_effort}" + ", Batch API" * args.batch, flush=True)
             completion = resolve_completion(args, llm)
-            # ITPEval builds whole theories. The other experiments share their context checks.
-            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume, context_arms=[
-                results_folder(experiment_arm(name, context), model)
-                for name in EXPERIMENTS if name != "itpeval" for model in MODELS])
+            # ITPEval builds whole theories. The other experiments share their context checks, also earlier ones.
+            shared = dict.fromkeys(name_of(name, context) for name_of in (experiment_folder, experiment_arm)
+                                   for name in EXPERIMENTS if name != "itpeval")
+            cache = SampleCache(output, proof_output, sample, resume=not args.no_resume,
+                                context_arms=[results_folder(name, model) for name in shared for model in MODELS])
         if args.experiment == "itpeval":
             summary = run_direct_translation(records, output=output, folders=cache.dirs if cache else [], config=native,
                                              llm=llm, parallel=parallel_options(args), concurrency=sketch_limit,
@@ -339,7 +348,8 @@ def main():
         parser.error("--export-theories needs a completed verification run")
     if args.inspect_only and args.experiment in ("draft", "dsp"):
         parser.error("the Draft experiment selects the same references as --experiment sketch. Inspect that one"
-                     if args.experiment == "draft" else "--experiment dsp selects no references to inspect")
+                     if args.experiment == "draft" else "--experiment dsp shows the same definitions as "
+                     "--experiment atp. Inspect that one")
     unused = [name for name in UNUSED_OPTIONS.get(args.experiment, ()) if getattr(args, name)]
     if unused:
         parser.error(f"--experiment {args.experiment} does not use "

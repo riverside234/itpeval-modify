@@ -1,10 +1,10 @@
-"""The DSP experiment: the published Draft, Sketch, and Prove, starting from the Isabelle statement alone.
+"""The DSP experiment: the published Draft, Sketch, and Prove, starting from the Isabelle statement.
 
 Both requests hold three of the original examples and then the theorem in the same format, as in
 https://github.com/albertqjiang/draft_sketch_prove. The model there only continued a text. A chat model also needs to
 be told what to do, so the first lines and the system prompt are those of the authors' own version for chat models
-(https://github.com/wellecks/ntptutorial, partII_dsp, MIT License). The model sees no HOL Light and no theory
-context. The search at the gaps of the Sketch is the one of the pipeline.
+(https://github.com/wellecks/ntptutorial, partII_dsp, MIT License). The model sees no HOL Light. Of the theory, it
+sees only the definitions behind the statement. The search at the gaps of the Sketch is the one of the pipeline.
 """
 
 from __future__ import annotations
@@ -20,11 +20,11 @@ from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.prompt import Pro
 from eval.pipeline.hol_light_to_isabelle.context_helpers.datasets import DRAFT_SKETCH
 
 from .draft import DraftStage
-from .finished_proof import given_statement, proof_alone, statement_only
+from .finished_proof import given_statement, given_theorem, proof_alone, show_definitions
 
 ARM = "dsp"
-DRAFT_PROMPT_VERSION = "dsp_draft_p1"
-SKETCH_PROMPT_VERSION = "dsp_sketch_p1"
+DRAFT_PROMPT_VERSION = "dsp_draft_p2"  # The first versions showed the statement alone.
+SKETCH_PROMPT_VERSION = "dsp_sketch_p2"
 SYSTEM_PROMPT = "You are a helpful assistant."
 DRAFT_TASK = """Draft an informal solution similar to below.
 The informal solution will be used to sketch a formal Isabelle proof.
@@ -56,7 +56,7 @@ def examples_for(record):
 
 def problem(record):
     """The theorem in the format of the examples. It has no informal statement, so the Isabelle one stands there."""
-    return f"Informal:\n(*### Problem\n\n{given_statement(record)}\n\n### Solution"
+    return f"Informal:\n(*### Problem\n\n{given_theorem(record)}\n\n### Solution"
 
 
 def draft_request(record):
@@ -92,8 +92,7 @@ class OriginalDsp(DraftStage):
         return draft_request(row)
 
     def run(self, prepared):
-        for i, (row, report, selection) in enumerate(prepared):
-            prepared[i] = (*statement_only(self.records[key(row)], report, ARM), selection)
+        show_definitions(prepared, self.records, ARM)
         super().run(prepared)
 
     def sketch_input(self, row):

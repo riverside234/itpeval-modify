@@ -210,8 +210,8 @@ python -m eval.sampled_evaluation.run "${RUN[@]}" --experiment itpeval-statement
 |---|---|---|---|---|---|
 | `sketch` (default) | Sketch | yes | yes | yes | yes |
 | `draft` | mathematical Draft, then Sketch | for the Draft only | yes | yes | yes |
-| `dsp` | informal Draft, then Sketch | no | yes | no | yes |
-| `atp` | proof | no | yes | no | no |
+| `dsp` | informal Draft, then Sketch | no | yes | definitions only | yes |
+| `atp` | proof | no | yes | definitions only | no |
 | `itpeval` | whole theory | yes | no | no | no |
 | `itpeval-statement` | proof | yes | yes | yes | no |
 
@@ -220,11 +220,11 @@ the answer in the original context of the theorem and against the reference
 statement, so a pass means that the reference theorem is proved. Only `itpeval` is
 different. A pass there means that Isabelle accepts the theory that the model wrote.
 
-Folders and reports are named after the experiment, and `expand` stands for the
-default. The runner refuses an option that an experiment doesn't use.
-`--proof-completion` works with `sketch` and `draft` only. `--inspect-only` writes the
-requests of `atp`, `itpeval` and `itpeval-statement` to `inspection.jsonl` in their
-folder without sending them.
+Folders and reports are named after the experiment. `expand` stands for the default,
+and `atp` and `dsp` write to `atp-p2` and `dsp-p2`. The runner refuses an option that an
+experiment doesn't use. `--proof-completion` works with `sketch` and `draft` only.
+`--inspect-only` writes the requests of `atp`, `itpeval` and `itpeval-statement` to
+`inspection.jsonl` in their folder without sending them.
 
 **The same seed gives the same theorems.** The sample depends only on the
 dataset, the count and the seed. The first experiment saves it in
@@ -241,23 +241,48 @@ experiments reuse each other's context checks. `drafts.jsonl` holds the
 Drafts. A target whose Draft request fails counts as failed, and the next run
 repeats only that request. Add `--proof-completion` as usual.
 
-### Statement only: `atp` and `dsp`
+### Statement with its definitions: `atp` and `dsp`
 
-These two start from nothing but the Isabelle statement, so they measure what the
-HOL Light proof and the context contribute. **The model doesn't see the definitions of
-the theory file either.** These statements use such a definition or stand in a locale,
-class or other context of their file:
+These two start from the Isabelle statement, without the HOL Light proof. The model also
+sees what it needs to understand the statement:
 
-| Dataset | Statements with something the model can't see |
-|---|---:|
-| `babel-formal` | 163 of 163 |
-| `hundred-theorems` | 224 of 325 |
-| `most-match` | at least 232 of 353 |
+- the definitions, types and notation behind its words, and everything that these use
+  in turn;
+- the locale, class or context that the theorem stands in, with its parameters,
+  assumptions and parents;
+- the meaning of operations such as `+` for a type of the theory, such as polynomials.
 
-A low pass rate on Babel Formal therefore says little about the model. For Hundred Theorems
-with seed 42, these are 61 of the first 100 theorems and 124 of the first 180.
+**Nothing in it helps with the proof.** Lemmas, proofs, comments, settings such as `declare`,
+and all HOL Light text are left out. [statement_context.py](statement_context.py) reads only
+the theory up to the theorem and the theories that it imports. These come from the dataset
+or from the AFP, as in the main experiment.
 
-`atp` sends the statement with this short prompt:
+| Dataset | Statements with such a context | Median length | Longest |
+|---|---:|---:|---:|
+| `babel-formal` | 163 of 163 | 1,016 characters | 4,419 |
+| `hundred-theorems` | 238 of 325 | 632 | 2,883 |
+| `most-match` | 270 of 353 | 437 | 16,253 |
+
+- The other statements use only words of Isabelle's own libraries, such as `HOL-Analysis`,
+  and stand alone in the request. The definitions of these libraries are not shown, except
+  for the theories that the dataset holds.
+- Isabelle's types are not worked out, so a few contexts hold a definition too many, such
+  as the `+` of polynomials where a definition only adds numbers.
+- The definitions of the AFP need its sources in `external/afp-2026/thys`. If a theory is
+  missing there, the run prints a warning.
+- `selection.jsonl` lists the definitions of every theorem. `--experiment atp
+  --inspect-only` writes the full requests without sending them. `dsp` shows the same
+  definitions in both of its requests.
+
+**Results from before this change stay as they are.** The first prompts (`direct_proof_p1`,
+`dsp_draft_p1` and `dsp_sketch_p1`) showed the statement alone. Their folders and reports are
+named `atp` and `dsp`, such as `hundred-theorems-n325-seed-42-dsp.md`. The prompts are now
+`direct_proof_p2`, `dsp_draft_p2` and `dsp_sketch_p2`, and their results have the names
+`atp-p2` and `dsp-p2`. No answer to a first prompt is used again, but the context checks are.
+With the same seed, both cover the same theorems, so the difference shows what the
+definitions contribute.
+
+`atp` sends the definitions and the statement with this short prompt:
 
 > Prove this theorem in Isabelle/HOL. Return only the complete proof that follows the
 > statement, with no explanation. Do not use sorry or sledgehammer.
@@ -275,7 +300,7 @@ the [DSP repository](https://github.com/albertqjiang/draft_sketch_prove): three 
 holds the examples. Only these points differ:
 
 - DSP starts from an informal problem text. The theorems here have none, so the
-  Isabelle statement stands in its place.
+  definitions and the Isabelle statement stand in its place.
 - The original model only continued a text. A chat model needs an instruction, so the
   first lines come from the [version for chat models](https://github.com/wellecks/ntptutorial/tree/main/partII_dsp)
   by one of the DSP authors. The Sketch request ends with one added sentence that asks
@@ -367,8 +392,9 @@ python -m eval.sampled_evaluation.export_diagnostics hundred-theorems-n325-seed-
 The name is that of the run's report in `eval-res/`, for any experiment, model or
 run with `--proof-completion`. `--count 325 --seed 42` names the same run, with
 `--dataset`, `--experiment` and `--model` if they differ from the defaults
-(`hundred-theorems`, `sketch`, `gpt-6.1-terra`). `--verified FILE` takes any other
-file. A warning says when the run has not finished. `--failed-only` leaves out the passes.
+(`hundred-theorems`, `sketch`, `gpt-6.1-terra`). For `atp` and `dsp`, `--experiment` means
+the new results, and the name of the report also finds the earlier ones. `--verified FILE`
+takes any other file. A warning says when the run has not finished. `--failed-only` leaves out the passes.
 The proofs of `atp` and `itpeval-statement` are in the field `isabelle_sketch`, like
 the Sketches of the other experiments.
 
