@@ -1,4 +1,4 @@
-"""Download the pinned checkpoint; all data stays under ITPEval/vllm."""
+"""Download the pinned checkpoint into the model_dir of a server config; caches stay under ITPEval/vllm."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 
-from settings import cache_environment, metadata_hashes, read_config, repo_path, verify_checkpoint
+from settings import cache_environment, metadata_hashes, model_path, read_config, verify_checkpoint
 
 
 def main() -> None:
@@ -24,7 +24,7 @@ def main() -> None:
     info = HfApi().model_info(config["model"],revision=config["revision"])
     if info.sha!=config["revision"]:
         raise ValueError("Hugging Face did not resolve the pinned checkpoint commit")
-    directory = repo_path(config["model_dir"])
+    directory = model_path(config)
     previous = directory/".itpeval_download.json"
     if previous.is_file():
         old = json.loads(previous.read_text(encoding="utf-8"))

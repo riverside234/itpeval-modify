@@ -37,7 +37,11 @@ python vllm/download_model.py --config vllm/server.muse_glimmer.example.json
   install them into a new Python 3.12 environment instead.
 - `vllm download-kernels` fetches compiled kernels. Without them the first start
   compiles them, which takes several minutes.
-- The model download takes 29.4 GiB.
+- The model takes 29.4 GiB in
+  `/data/not_backed_up/yxu209/math-llm/Muse-Glimmer-1.5-30B-W8`, the `model_dir`
+  of the server config. Run the last command even if the model is already there.
+  It does not download finished files again, and it writes the record that the
+  launcher checks.
 
 ### Start and check the server
 
@@ -171,6 +175,7 @@ the repository. If it has not been created yet, run
 Keep the server environment separate from the main ITPEval environment.
 Server caches, model downloads,
 temporary files, and logs default under `ITPEval/vllm/` and are Git-ignored.
+Only a model may lie elsewhere, with an absolute `model_dir` in its server config.
 
 The root `requirements-vllm.txt` contains the server dependency pins.
 `vllm/requirements.lock.txt` includes that same file for compatibility.

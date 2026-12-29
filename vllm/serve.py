@@ -15,7 +15,9 @@ import socket
 import sys
 
 from memory_plan import BATCH_TOKENS, describe, plan_memory, read_checkpoint
-from settings import ROOT, cache_environment, memory_limits, read_config, repo_path, verify_checkpoint
+from settings import (
+    ROOT, cache_environment, memory_limits, model_path, read_config, repo_path, verify_checkpoint,
+)
 
 
 def reasoning_parser(config):
@@ -27,7 +29,7 @@ def reasoning_parser(config):
 def command(config: dict, memory: dict | None = None) -> list[str]:
     result = [
         sys.executable,"-m","vllm.entrypoints.cli.main","serve",
-        str(repo_path(config["model_dir"])),
+        str(model_path(config)),
         "--served-model-name",config["model"],
         "--host",config["host"],"--port",str(config["port"]),
         "--dtype",config["dtype"],"--tensor-parallel-size",str(config["tensor_parallel_size"]),
@@ -57,7 +59,7 @@ def gpu_memory(config: dict, cuda) -> dict:
     """Share out the memory that is free on the GPUs now, within the limits of the config."""
     limits = memory_limits(config)
     free,total = zip(*(cuda.mem_get_info(index) for index in range(len(limits))))
-    memory = plan_memory(read_checkpoint(repo_path(config["model_dir"])),free=list(free),limits=limits,
+    memory = plan_memory(read_checkpoint(model_path(config)),free=list(free),limits=limits,
                          tensor_parallel=config["tensor_parallel_size"],stages=config.get("pipeline_parallel_size",1),
                          tokens=config["max_model_len"],requests=config["max_num_seqs"])
     # vLLM refuses to start unless this share of each GPU is free.
@@ -115,7 +117,7 @@ def preflight(config: dict) -> dict:
     manifest = {
         "schema_version":"itpeval_qwen_server_v1","model":config["model"],
         "model_revision":config["revision"],"tokenizer_revision":config["revision"],
-        "model_path":str(repo_path(config["model_dir"])),
+        "model_path":str(model_path(config)),
         "tokenizer_sha256":checkpoint["tokenizer_sha256"],"template_sha256":checkpoint["template_sha256"],
         "versions":versions,"gpu":gpu,
         "base_url":f'http://{config["host"]}:{config["port"]}/v1',

@@ -19,6 +19,12 @@ def repo_path(value: str | Path) -> Path:
     return value
 
 
+def model_path(config: dict) -> Path:
+    """The folder of the model. Only an absolute model_dir may lie outside ITPEval."""
+    value = Path(config["model_dir"]).expanduser()
+    return value.resolve() if value.root else repo_path(value)
+
+
 def cache_environment(*, create: bool = True) -> dict[str,str]:
     paths = {
         "CONDA_PKGS_DIRS":"conda", "PIP_CACHE_DIR":"pip",
@@ -88,8 +94,7 @@ def read_config(path: str | Path = "vllm/server.example.json", *, memory_limit: 
     versions = data["expected_versions"]
     if not isinstance(versions,dict) or set(versions)!={"vllm","transformers","huggingface-hub"} or any(not isinstance(v,str) for v in versions.values()):
         raise ValueError("expected_versions must pin vllm, transformers, and huggingface-hub")
-    for name in ("model_dir","manifest","log"):
-        repo_path(data[name])
+    model_path(data)
     if repo_path(data["manifest"]) == repo_path(data["log"]):
         raise ValueError("server manifest and log must be separate files")
     return data
@@ -120,10 +125,10 @@ def metadata_hashes(directory: Path) -> dict:
 
 
 def verify_checkpoint(config: dict) -> dict:
-    directory = repo_path(config["model_dir"])
+    directory = model_path(config)
     path = directory/".itpeval_download.json"
     if not path.is_file():
-        raise ValueError("missing pinned download manifest; run vllm/download_model.py")
+        raise ValueError("missing pinned download manifest; run vllm/download_model.py with the same --config")
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if (manifest.get("model")!=config["model"] or manifest.get("revision")!=config["revision"]
             or manifest.get("schema_version")!="itpeval_checkpoint_v1"):

@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -215,6 +217,49 @@ class ServerToolTests(unittest.TestCase):
             (directory/"tokenizer_config.json").write_text('{"chat_template":"changed"}')
             with self.assertRaisesRegex(ValueError,"incomplete|modified"):
                 self.settings.verify_checkpoint(config)
+
+
+class ModelFolderTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = load_script("settings")
+        self.data = json.loads(repository_path(MUSE_SERVER).read_text(encoding="utf-8"))
+        base = repository_path("eval/results/inference_tests")
+        base.mkdir(parents=True, exist_ok=True)
+        work = tempfile.TemporaryDirectory(dir=base)
+        self.addCleanup(work.cleanup)
+        self.config = Path(work.name)/"server.json"
+
+    def write(self, **changes):
+        self.config.write_text(json.dumps({**self.data, **changes}), encoding="utf-8")
+        return self.config
+
+    def test_only_an_absolute_model_folder_may_lie_outside_the_repository(self):
+        folder = "/data/not_backed_up/yxu209/math-llm/Muse-Glimmer-1.5-30B-W8"
+        with patch.dict(sys.modules, {"settings": self.settings, "memory_plan": load_script("memory_plan")}):
+            command = load_script("serve").command(self.settings.read_config(MUSE_SERVER))
+        self.assertEqual(str(Path(folder).resolve()), command[command.index("serve") + 1])
+        for changes in ({"model_dir": "../math-llm/model"}, {"manifest": "/data/manifest.json"}, {"log": "/data/log"}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "under ITPEval"):
+                self.settings.read_config(self.write(**changes))
+
+    def test_download_writes_the_record_for_a_model_outside_the_repository(self):
+        def snapshot_download(*, repo_id, revision, local_dir):
+            self.assertEqual((self.data["model"], self.data["revision"]), (repo_id, revision))
+            for name in ("model.safetensors", "tokenizer.json", "tokenizer_config.json"):
+                (Path(local_dir)/name).write_text("{}")
+
+        hub = SimpleNamespace(snapshot_download=snapshot_download, HfApi=lambda: SimpleNamespace(
+            model_info=lambda model, revision: SimpleNamespace(sha=revision)))
+        with tempfile.TemporaryDirectory() as outside:
+            path = self.write(model_dir=str(Path(outside)/"model"))
+            with self.assertRaisesRegex(ValueError, "download_model.py with the same --config"):
+                self.settings.verify_checkpoint(self.settings.read_config(path))
+            with patch.object(self.settings, "cache_environment", return_value={}), patch.dict(
+                    sys.modules, {"settings": self.settings, "huggingface_hub": hub}), patch.object(
+                    sys, "argv", ["download_model.py", "--config", str(path)]), redirect_stdout(StringIO()):
+                load_script("download_model").main()
+            record = self.settings.verify_checkpoint(self.settings.read_config(path))
+        self.assertEqual({"model.safetensors", "tokenizer.json", "tokenizer_config.json"}, set(record["files"]))
 
 
 class MemoryPlanTests(unittest.TestCase):

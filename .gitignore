@@ -99,3 +99,4 @@ dist/
 !/eval/preflight_results/*/*/unavailable_contexts.json
 /eval/preflight_results/**/*.zip
 /eval/preflight_results/**/*.tmp
+/research_paper/
