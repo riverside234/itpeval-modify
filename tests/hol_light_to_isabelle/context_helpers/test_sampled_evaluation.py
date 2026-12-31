@@ -644,6 +644,19 @@ class SampledEvaluationTests(unittest.TestCase):
         write_failure_report(path, output=self.work, total=3, outcomes=rows)
         self.assertIn("**Local** at line 7 after `rejected_step` failed", path.read_text(encoding="utf-8"))
 
+    def test_failure_report_names_a_breakdown_of_isabelle(self):
+        path = self.work / "failure" / "breakdown.md"
+        row = {"verified": False, "failure_category": "interrupt_breakdown", "failed_phase": "hammer",
+               "target": ["hundred-theorems", 30, "topic", "valid_countings"],
+               "native_search": {"error": "Isabelle broke off this step (Interrupt_Breakdown), for example because"}}
+        obligation = {"mode": "hammer", "error": "exception Interrupt_Breakdown raised", "preceding_line": "25"}
+        row["failure_detail"] = failure_detail(row, {}, obligation)
+        write_failure_report(path, output=self.work, total=1, outcomes=[row])
+        report = path.read_text(encoding="utf-8")
+        for value in ("## Isabelle proof check (Sledgehammer) · `interrupt_breakdown` (1)",
+                      "Isabelle broke off this step (Interrupt_Breakdown), for", "(after sketch line 25)"):
+            self.assertIn(value, report)
+
     def test_failure_report_distinguishes_the_original_timeout_and_repair_diagnostics(self):
         path = self.work / "failure" / "review.md"
         row = {"verified": False, "failure_category": "timeout", "failed_phase": "reconstruction",

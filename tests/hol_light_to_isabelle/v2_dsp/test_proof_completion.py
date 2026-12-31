@@ -337,7 +337,8 @@ class CompletionTests(unittest.TestCase):
         self.assertIn("ERROR\n~~~\nMalformed command syntax", self.prompts()[0])
 
     def test_other_failures_do_not_start_the_prover(self):
-        for category in ("rejected_proof", "incomplete_proof", "hammer_failure", "context_error", "worker_failure"):
+        for category in ("rejected_proof", "incomplete_proof", "hammer_failure", "context_error", "worker_failure",
+                         "interrupt_breakdown"):
             with self.subTest(category):
                 self.reject(category, site=False)
                 self.native.request.side_effect = [self.initial]

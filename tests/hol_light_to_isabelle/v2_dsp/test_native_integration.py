@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import time
 import unittest
+from unittest.mock import patch
 import uuid
 
 from eval.pipeline.hol_light_to_isabelle.v2_dsp.checker import Checker, failure_obligation
@@ -359,9 +360,10 @@ qed'''
         self.assertIn("apply -\napply (rule v2_zero_add, assumption, assumption)", result["isabelle_proof"])
         # Rules that take an expression apart do not count towards the three rules of a chain.
         self.assertGreater(result["isabelle_proof"].count("rule v2_zero_"), 3)
-        for name in ("sum.mono_neutral", "rule sum", "card_image", "atomize_elim, rule less_imp_Suc_add",
-                     "v2_double_def", "v2_triple_def"):
+        for name in ("sum.mono_neutral", "rule sum", "card_image", "v2_double_def", "v2_triple_def"):
             self.assertIn(name, result["isabelle_proof"])
+        # Two library rules prove this step. The search tries them at the same time, so either can come first.
+        self.assertRegex(result["isabelle_proof"], "atomize_elim, rule less_i(mp|ff)_Suc_add")
         # The hidden lemma fits one gap best, but no proof can name it.
         self.assertTrue(all(step["success"] for step in result["step_results"] if step["mode"] == "reconstruction"))
         false = check(sketch.replace(r'if "m \<le> n" for', r'if "n \<le> m" for'))
@@ -719,6 +721,76 @@ qed'''
                 self.assertEqual([proof.partition("\n")[0]],
                                  [step["command"].strip() for step in steps if step["mode"] == "completion"])
                 self.assertFalse({"search", "hammer", "heuristic", "terminal_repair"} & {step["mode"] for step in steps})
+
+    # A method and an attribute that end like a proof step that has used up the memory.
+    BREAKS = (r"method_setup v2_break = \<open>Scan.succeed (fn _ => SIMPLE_METHOD (fn _ => "
+              r"raise Exn.Interrupt_Breakdown))\<close>" + "\n"
+              r"attribute_setup v2_break = \<open>Scan.succeed (Thm.rule_attribute [] (fn _ => fn _ => "
+              r"raise Exn.Interrupt_Breakdown))\<close>" + "\n")
+
+    def test_the_search_goes_on_after_a_breakdown(self):
+        from eval.sampled_evaluation.finished_proof import WithoutSearch
+        config = replace(self.config, provers=("simp",))
+        parent = NativeSearch(config).infrastructure(deadline=time.monotonic() + config.target_timeout_s)
+        gap = "proof -\n show ?thesis\n sledgehammer\nqed"
+        def check(sketch, *heuristics):
+            class Native(PreparedNative):
+                def request(self, record, sketch, **options):
+                    return super().request(record, sketch, **{**options, "heuristics": heuristics})
+            return Checker(config, native_factory=lambda cfg: Native(cfg, parent)).check(
+                control_record(sketch, extra_context=self.BREAKS), backend_metadata=self.backend)
+
+        for sketch, heuristics, repairs in (
+                (gap, ("by v2_break",), []), ("by v2_break", (), ["method_breakdown"]),
+                (gap.replace("sledgehammer", "unfolding refl[v2_break]\n sledgehammer"), (), []),
+                (gap.replace("sledgehammer", "using TrueI refl[v2_break]\n by v2_break"), (), ["method_breakdown"])):
+            with self.subTest(sketch=sketch, heuristics=heuristics):
+                result = check(sketch, *heuristics)
+                self.assertTrue(result["verified"], result["verify_error"])
+                self.assertEqual(sketch.count("v2_break") + len(heuristics), result["search_summary"]["breakdowns"])
+                self.assertEqual(1, result["search_summary"]["hammer_successes"])
+                self.assertEqual(repairs, [step["repair_reason"] for step in result["step_results"]
+                                           if step["mode"] == "terminal_repair"])
+                self.assertNotIn("v2_break", result["isabelle_proof"])
+
+        # No other method can replace a command such as apply, and the third breakdown ends every search.
+        claims = "".join(f" have h{i}: True by v2_break\n" for i in range(4))
+        for sketch, breakdowns, repairs in (
+                (gap.replace("sledgehammer", "apply v2_break\n done"), 1, 0),
+                (gap.replace(" show", claims + " show"), 3, 2)):
+            with self.subTest(sketch=sketch):
+                result = check(sketch)
+                self.assertEqual((False, "interrupt_breakdown"), (result["verified"], result["failure_category"]))
+                self.assertEqual(breakdowns, result["search_summary"]["breakdowns"])
+                self.assertEqual(repairs, result["search_summary"]["terminal_repair_attempts"])
+                self.assertEqual(breakdowns == 3, "ended after 3 breakdowns" in result["verify_error"])
+
+        finished = WithoutSearch(lambda cfg: PreparedNative(cfg, parent), config).request(
+            control_record("by v2_break", extra_context=self.BREAKS), "by v2_break", action="search", heuristics=(),
+            directory=Checker(config).directory("test-breakdown-"), deadline=time.monotonic() + config.target_timeout_s)
+        self.assertEqual((False, "interrupt_breakdown"), (finished["success"], finished["failure_category"]))
+        self.assertFalse({"hammer", "heuristic", "terminal_repair"} & {step["mode"] for step in finished["step_results"]})
+
+    def test_other_methods_follow_a_breakdown_of_sledgehammer(self):
+        module = "eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.native_search."
+        parent = NativeSearch(self.config).infrastructure(deadline=time.monotonic() + self.config.target_timeout_s)
+        sources = Checker(self.config).directory("test-worker-") / "native"
+        shutil.copytree(NATIVE_DIR, sources)
+        with (sources / "dsp_sledgehammer.ML").open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write("structure DSP_Sledgehammer =\nstruct\n  open DSP_Sledgehammer;\n"
+                         "  fun search _ _ _ = raise Exn.Interrupt_Breakdown;\nend;\n")
+        for conclusion in ("True", "False"):
+            row = control_record("proof -\n show ?thesis\n sledgehammer\nqed", conclusion=conclusion)
+            with self.subTest(conclusion=conclusion), patch(module + "NATIVE_DIR", sources):
+                result = Checker(self.config, native_factory=lambda cfg: PreparedNative(cfg, parent)).check(
+                    row, force_hammer=True, backend_metadata=self.backend)
+                # Next comes the second round, on what auto leaves of the goal. Here auto proves the first goal.
+                self.assertEqual(conclusion == "True", result["verified"], result["verify_error"])
+                self.assertEqual((1, 1), tuple(result["search_summary"][name] for name in ("hammer_attempts", "breakdowns")))
+                self.assertGreaterEqual(result["search_summary"]["simplification_attempts"], 1)
+        self.assertEqual(("interrupt_breakdown", "hammer"),
+                         (result["failure_category"], result["failed_obligation"]["mode"]))
+        self.assertIsNone(completion_trigger(result["native_search"], result["failed_obligation"]))
 
     def test_total_heuristic_budget_leaves_hammer_an_opportunity(self):
         from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.acceptance import timeout_hammer_case

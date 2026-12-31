@@ -77,6 +77,15 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual((4.1, 153.3, [33.3]), (stats["facts_seconds"], stats["hammer_seconds"],
                                                 stats["hammer_success_seconds"]))
         self.assertNotIn("heuristic_seconds", stats)
+        self.assertNotIn("breakdowns", stats)
+
+    def test_the_summary_counts_breakdowns_once(self):
+        error = "exception Interrupt_Breakdown raised"
+        steps = [{"mode": "hammer", "success": False, "error": error},
+                 {"mode": "terminal_repair", "success": False, "error": error},
+                 {"mode": "search", "success": False, "error": error + '\nAt command "unfolding" (line 3)'},
+                 {"mode": "heuristic", "success": False, "error": "Failed to finish proof"}]
+        self.assertEqual(2, search_summary(steps)["breakdowns"])
 
     def test_forced_hammer_gate_bypasses_heuristics(self):
         self.assertTrue(self.check(force_hammer=True)["verified"])

@@ -154,7 +154,8 @@ FULL_TASK = (
 
 
 def completion_trigger(search, obligation, site=None):
-    """Name what stopped the Sketch: a timeout at a gap or a rejected step. For anything else return None."""
+    """Name what stopped the Sketch: a timeout at a gap or a rejected step. For anything else return None, also
+    if Isabelle broke off."""
     category = search.get("failure_category")
     if category == "sketch_step_failure":
         return REJECTED_STEP

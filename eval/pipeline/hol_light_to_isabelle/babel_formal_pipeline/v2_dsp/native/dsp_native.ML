@@ -22,6 +22,18 @@ fun closes_obligation saved next =
   not (Toplevel.is_proof next) orelse Toplevel.proof_level next < Toplevel.proof_level saved;
 
 fun fail category message = raise Failure (category, message);
+
+(* Isabelle raises Interrupt_Breakdown for an interrupt that is neither a stop nor a timeout, for instance if a
+   method has used up the memory or the stack. The error of a command and those of parallel tasks contain it. *)
+fun is_breakdown (Runtime.EXCURSION_FAIL (exn, _)) = is_breakdown exn
+  | is_breakdown exn =
+      (case Par_Exn.dest exn of
+        SOME exns => exists is_breakdown exns
+      | NONE => Exn.is_interrupt_breakdown exn);
+
+(* A theorem that has more breakdowns than this has a real problem, for example with the memory. *)
+val breakdown_limit = 2;
+
 (* Isabelle ignores sub-millisecond timeouts: never turn an almost exhausted
    whole-target budget into an unbounded operation. *)
 fun checked_timeout seconds f arg =
@@ -299,6 +311,17 @@ fun run driver_theory request_file result_file =
     (* The optional steps before Sledgehammer leave it this much time, with a reconstruction. *)
     val hammer_reserve = hammer_timeout + step_budget + the_default step_budget reconstruction_limit;
     val last_error = Unsynchronized.ref "";
+    (* For the search a breakdown is like a method that fails, so it goes on with the next one. *)
+    val breakdowns = Unsynchronized.ref 0;
+    fun may_go_on () = !breakdowns <= breakdown_limit;
+    (* A breakdown in the context keeps the category of the context. *)
+    fun breakdown_category () = if !stage = "sketch_step_failure" then "interrupt_breakdown" else !stage;
+    fun fail_breakdown () =
+      fail (breakdown_category ())
+        ("Isabelle broke off this step (Interrupt_Breakdown), for example because its memory or stack was full" ^
+         (if may_go_on () then "" else "; the search ended after " ^ string_of_int (!breakdowns) ^ " breakdowns"));
+    fun note_breakdown () =
+      (breakdowns := !breakdowns + 1; if may_go_on () then () else fail_breakdown ());
     (* A method that helps at all usually does so at once. Only those that need longer get a second try,
        after the search for fitting facts. *)
     val quick_limit = 0.05 * step_budget;
@@ -413,7 +436,13 @@ fun run driver_theory request_file result_file =
         | Exn.Exn (Timeout.TIMEOUT _) => fail "timeout" "native operation timed out; isolated job aborted"
         | Exn.Exn DSP_Sledgehammer.Hammer_Timeout => fail "timeout" "native Sledgehammer timed out"
         | Exn.Exn (DSP_Sledgehammer.No_Reconstruction message) => fail "missing_reconstruction" message
-        | Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else NONE)
+        | Exn.Exn exn =>
+            if is_breakdown exn then
+              (note_breakdown ();
+               (* The others are commands of the source, and Sledgehammer, which other searches follow. *)
+               if member (op =) ["normalization", "facts", "reconstruction", "remaining_goals", "simplification"] mode
+               then NONE else fail_breakdown ())
+            else if Exn.is_interrupt exn then Exn.reraise exn else NONE)
       end;
     fun execute mode state span =
       let
@@ -487,7 +516,9 @@ fun run driver_theory request_file result_file =
             (case result of
               Exn.Res next => (finish NONE; SOME (command, next))
             | Exn.Exn (exn as Failure ("timeout", _)) => Exn.reraise exn
-            | Exn.Exn exn => if Exn.is_interrupt exn then Exn.reraise exn else (finish (SOME exn); NONE))
+            | Exn.Exn exn =>
+                if Exn.is_interrupt exn andalso not (is_breakdown exn) then Exn.reraise exn
+                else (finish (SOME exn); NONE))
           end;
         val selected = Par_List.get_some run commands;
         val results = rev (Synchronized.value finished);
@@ -499,6 +530,10 @@ fun run driver_theory request_file result_file =
                 [("timeout_scope", "candidate")]
           | SOME exn =>
               record_attempt "heuristic" command 0 source_state duration false (Runtime.exn_message exn) []));
+        (* The methods share the memory, so what happens in one round counts once. *)
+        val _ =
+          if is_none selected andalso exists (fn (_, _, SOME exn) => is_breakdown exn | _ => false) results
+          then note_breakdown () else ();
         val late = map_filter (fn (command, _, SOME (Candidate_Timeout _)) => SOME command | _ => NONE) results;
       in (selected, late) end;
     fun normalize_for_hammer state =
@@ -626,12 +661,13 @@ fun run driver_theory request_file result_file =
                       Exn.Res selected => continue simplified selected
                     | Exn.Exn exn =>
                         let
-                          val _ = if null general orelse Exn.is_interrupt exn then ()
+                          val _ = if null general orelse Exn.is_interrupt exn orelse not (may_go_on ()) then ()
                             else fail "open_type" (space_implode " " general);
                           val first_settings = !settings;
                           val again =
                             (case exn of
-                              Failure (category, _) => member (op =) ["timeout", "missing_reconstruction"] category
+                              Failure ("interrupt_breakdown", _) => may_go_on ()
+                            | Failure (category, _) => member (op =) ["timeout", "missing_reconstruction"] category
                             | _ => false);
                           fun start_again () =
                             (case (if again andalso not simplified andalso time_for step_budget
@@ -834,13 +870,19 @@ fun run driver_theory request_file result_file =
           val takes_facts = member (op =) ["using", "unfolding", "from", "with"] name;
           fun run source =
             fold (fn span => fn st => ensure_real (execute "search" st span)) (spans_at position state source) state;
-          fun run_with_facts () =
-            (case (name, accepted_facts state span) of
+          fun run_with_facts facts =
+            (case (name, facts) of
               ("with", []) => (run "then", chunks @ ["then\n"])
             | (_, []) => (state, chunks)
-            | (_, facts) =>
-                let val source = name ^ " " ^ space_implode " " facts ^ "\n"
-                in (run source, chunks @ [source]) end);
+            | _ =>
+                let val source = name ^ " " ^ space_implode " " facts ^ "\n" in
+                  (case Exn.capture run source of
+                    Exn.Res next => (next, chunks @ [source])
+                  | Exn.Exn (exn as Failure ("interrupt_breakdown", _)) => without_facts exn
+                  | Exn.Exn exn => Exn.reraise exn)
+                end)
+          (* An equation such as "x = f x" can be unfolded forever. The search can still use it as a fact. *)
+          and without_facts exn = if may_go_on () then run_with_facts [] else Exn.reraise exn;
           (* gap must close the exact obligation of the failed by before the next source span. *)
           fun repair_from start reason cited saved =
             let
@@ -871,7 +913,7 @@ fun run driver_theory request_file result_file =
                 (case continued of
                   SOME (result as Exn.Res _) => result
                 | SOME (result as Exn.Exn exn) =>
-                    if Exn.is_interrupt exn orelse remaining () <= hammer_reserve orelse
+                    if Exn.is_interrupt exn orelse not (may_go_on ()) orelse remaining () <= hammer_reserve orelse
                       (case exn of Failure ("open_type", _) => true | _ => false)
                     then result
                     else (state_serial := !state_serial + 1; repair_from "original_goal" reason cited state)
@@ -882,7 +924,7 @@ fun run driver_theory request_file result_file =
         in
           if takes_facts andalso #2 (meant_by_that state) andalso
             exists (fn tok => Token.content_of tok = "that") span
-          then run_with_facts ()
+          then run_with_facts (accepted_facts state span)
           else
             (case Exn.capture (fn () => ensure_real (execute "search" state span)) () of
               Exn.Res next =>
@@ -897,7 +939,11 @@ fun run driver_theory request_file result_file =
                 (* A method that fails, or a wrong name in it, leaves a gap. *)
                 if is_terminal then
                   repair (if recoverable_terminal_error (!last_error) then "method_failure" else "method_error")
-                else if takes_facts then run_with_facts ()
+                else if takes_facts then run_with_facts (accepted_facts state span)
+                else Exn.reraise exn
+            | Exn.Exn (exn as Failure ("interrupt_breakdown", _)) =>
+                if is_terminal andalso may_go_on () then repair "method_breakdown"
+                else if takes_facts then without_facts exn
                 else Exn.reraise exn
             (* Do not retry the expensive source method. *)
             | Exn.Exn (Terminal_Timeout _) => repair "method_timeout"
@@ -1088,7 +1134,8 @@ fun run driver_theory request_file result_file =
       | Exn.Exn (Failure (category, message)) => (false, category, message)
       | Exn.Exn (Timeout.TIMEOUT _) => (false, "timeout", "native deadline exceeded")
       | Exn.Exn DSP_Sledgehammer.Hammer_Timeout => (false, "timeout", "native Sledgehammer timeout")
-      | Exn.Exn exn => (false, !stage, Runtime.exn_message exn));
+      | Exn.Exn exn =>
+          (false, if is_breakdown exn then breakdown_category () else !stage, Runtime.exn_message exn));
     val result = elem "dsp_result"
       [("schema", "dsp_native_result_v1"), ("request_id", id), ("input_sha256", digest),
        ("action", action), ("success", Bool.toString success),

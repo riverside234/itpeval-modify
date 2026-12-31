@@ -57,15 +57,33 @@ fails, all steps start again from the original goal. A `by` that runs out of
 time, or that names an unknown fact, counts as a gap as well. The facts that it names
 become premises for the search.
 
-Four other mistakes of a Sketch do not end the proof. Isabelle checks the changed
+Five other mistakes of a Sketch do not end the proof. Isabelle checks the changed
 command like any other, and the completed proof contains it:
 
 | Mistake | Repair |
 |---|---|
 | `using`, `from`, `with` or `unfolding` names a fact that does not exist, or its `OF` does not fit | Drop the fact, or use the facts that it names without the attribute |
+| One of these four commands breaks off, for example because `unfolding` with an equation such as `x = f x` never ends | Drop its facts. The search can still find them |
 | Inside an `obtain`, `that` is the rule of the `obtain`, but the Sketch means the assumption of the `if` around it | Add this assumption as a literal fact |
 | `define g where "g x = ..."` without `for x` holds for one `x` only | Add `for x` |
 | A `have`, `show` or `obtain` leaves a type of numbers open, as in `0 \<le> mangoldt d`, and has no general proof. Sledgehammer gets a quarter of its time to look for one | Start again from the claim with a number type of the target, as in `(0 :: real) \<le> mangoldt d` |
+
+### When Isabelle breaks off
+
+Isabelle reports `Interrupt_Breakdown` for an interrupt that is neither a stop nor a
+timeout, for example if a step has used up the memory or the stack. In the n325 run it
+ended Sledgehammer twice, after 187 and 191 seconds, so shortly after its limit of 180
+seconds. The search treats it like a method that fails. After a breakdown of Sledgehammer
+the other methods of the list above follow, as after its timeout. A `by` that breaks off
+is a gap.
+
+The third breakdown in a theorem ends its search, because the memory is then a real
+problem. Methods that run at the same time count once. Any other command of the Sketch
+that breaks off ends the proof at once. Stops and time limits work as before.
+
+A theorem that fails this way has the failure category `interrupt_breakdown`, also in
+the experiments without search, and the prover does not start for it. `breakdowns` in
+`search_summary` counts the steps that broke off, also for theorems that passed.
 
 ### Time limits
 
@@ -221,7 +239,7 @@ Standalone Prove accepts `--llm-config PATH` as an alias. The
 `--completion-concurrency` option sets a separate request limit.
 
 The prover starts in two cases. Any other failure, such as a Sketch that the
-safety guard refuses, does not start it.
+safety guard refuses or a [breakdown of Isabelle](#when-isabelle-breaks-off), does not start it.
 
 - **Timeout:** a Hammer or reconstruction timeout leaves a gap open, or the
   time for the whole check ends there. The trigger is `hammer_timeout`,

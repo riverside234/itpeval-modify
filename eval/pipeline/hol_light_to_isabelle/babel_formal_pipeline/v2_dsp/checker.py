@@ -173,6 +173,11 @@ def search_summary(steps: list[dict]) -> dict:
         result[mode + "_successes"] = sum(bool(s.get("success")) for s in selected)
         if selected:
             result[mode + "_seconds"] = round(sum(map(seconds, selected)), 1)
+    # The error of a terminal repair repeats that of its search.
+    breakdowns = sum("Interrupt_Breakdown" in (s.get("error") or "") for s in steps
+                     if not s.get("success") and s.get("mode") != "terminal_repair")
+    if breakdowns:
+        result["breakdowns"] = breakdowns
     found = [round(seconds(s), 1) for s in steps if s.get("mode") == "hammer" and s.get("success")]
     if found:
         result["hammer_success_seconds"] = found

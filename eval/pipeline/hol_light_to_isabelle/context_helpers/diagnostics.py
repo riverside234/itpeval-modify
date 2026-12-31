@@ -61,7 +61,7 @@ def failure_detail(result, selection, obligation):
     native_error = (result.get("native_search") or {}).get("error")
     step_error = obligation.get("error")
     reason = diagnostic_excerpt(step_error or native_error or result.get("verify_error"))
-    if result.get("failure_category") == "timeout" and native_error:
+    if result.get("failure_category") in {"timeout", "interrupt_breakdown"} and native_error:
         reason = diagnostic_excerpt(native_error)
     detail = {"stage": "prove", "reason": reason}
     for field in ("line", "preceding_line"):
