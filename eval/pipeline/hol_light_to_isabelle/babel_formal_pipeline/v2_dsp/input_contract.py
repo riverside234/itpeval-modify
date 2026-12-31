@@ -233,8 +233,9 @@ def save_results(path, records: list[dict], *, mode: str, preserve_unselected=Fa
     return summary
 
 
-# What starts the prover, other than a timeout. Reports keep the two apart.
+# What starts the prover, other than a timeout. Reports keep the three apart.
 REJECTED_STEP = "rejected_step"
+HAMMER_BREAKDOWN = "hammer_breakdown"
 
 
 def proof_completion_summary(records: list[dict]) -> dict:

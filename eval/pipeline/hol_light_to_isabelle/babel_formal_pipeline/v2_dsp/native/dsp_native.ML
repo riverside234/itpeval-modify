@@ -679,7 +679,7 @@ fun run driver_theory request_file result_file =
                                 | Exn.Exn exn' =>
                                     (* Report the goal of the Sketch, not the simplified one. *)
                                     if Exn.is_interrupt exn' then Exn.reraise exn'
-                                    else (settings := first_settings; Exn.reraise exn)));
+                                    else (settings := first_settings; Exn.reraise (if may_go_on () then exn else exn'))));
                         in
                           (case (if again then fitting #2 () else NONE) of
                             SOME selected => continue simplified selected
@@ -990,6 +990,11 @@ fun run driver_theory request_file result_file =
                 val replaced = (case exn of
                     Failure ("timeout", _) => SOME ([span], [], rest)
                   | Failure ("missing_reconstruction", _) => SOME ([span], [], rest)
+                  | Failure ("interrupt_breakdown", _) =>
+                      (* If Sledgehammer broke off, the gap is as open as after its timeout. A theorem with too
+                         many breakdowns, or with one in another command, has nothing to go on with. *)
+                      if may_go_on () andalso member (op =) ["sledgehammer", "by"] (command_name span)
+                      then SOME ([span], [], rest) else NONE
                   | Failure ("sketch_step_failure", _) => SOME (rejected_step state span rest)
                   | _ => NONE);
                 val _ = if capture_site andalso is_some replaced andalso Toplevel.is_proof state then

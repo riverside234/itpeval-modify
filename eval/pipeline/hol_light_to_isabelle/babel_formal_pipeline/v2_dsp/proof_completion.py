@@ -1,4 +1,7 @@
-"""Let a model go on where the search ran out of time or Isabelle rejected a step, within a time budget of its own."""
+"""Let a model go on where the search ran out of time or broke off, or where Isabelle rejected a step.
+
+It has a time budget of its own.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ from eval.pipeline.proof_transfer.llm import async_draft_model, call_draft_model
 from ..common import prompt_hash
 from ..prompt import Prompt
 from ...context_helpers.prompts import BUNDLE_FIELD, SUPPORT_TITLE, render_helper
-from .input_contract import REJECTED_STEP, normalize_proof
+from .input_contract import HAMMER_BREAKDOWN, REJECTED_STEP, normalize_proof
 from .runtime import CANCEL_EVENT
 from .sketch_prompt import OWN_STEPS, STATEMENT_RULES, fact_rules, helper_rules, proof_state_rules, section
 
@@ -154,8 +157,10 @@ FULL_TASK = (
 
 
 def completion_trigger(search, obligation, site=None):
-    """Name what stopped the Sketch: a timeout at a gap or a rejected step. For anything else return None, also
-    if Isabelle broke off."""
+    """Name what stopped the Sketch: a timeout or a breakdown of Sledgehammer at a gap, or a rejected step.
+
+    For anything else return None.
+    """
     category = search.get("failure_category")
     if category == "sketch_step_failure":
         return REJECTED_STEP
@@ -164,6 +169,9 @@ def completion_trigger(search, obligation, site=None):
             return obligation["mode"] + "_timeout"
         if category == "missing_reconstruction" and obligation.get("timed_reconstructions"):
             return "reconstruction_timeout"
+        # The worker gives no site if the theorem had too many breakdowns.
+        if category == "interrupt_breakdown" and obligation["mode"] == "hammer" and site:
+            return HAMMER_BREAKDOWN
     elif category == "timeout" and site and re.match(r"\s*(sledgehammer|by)\b", site["command"]):
         return "target_timeout"  # The time for the whole check was over before Sledgehammer had its turn.
     return None
@@ -428,7 +436,7 @@ class ProofCompletion:
                     attempt["status"] = "verified"
                     report["verified"] = True
                 elif patch and checked.get("completion_site") and checked.get("failure_category") in {
-                        "timeout", "missing_reconstruction", "sketch_step_failure"}:
+                        "timeout", "missing_reconstruction", "sketch_step_failure", "interrupt_breakdown"}:
                     # Native search only resumes after Isabelle has accepted the
                     # patch. Require a strictly shorter original suffix, so
                     # a repeated site cannot consume another model call.

@@ -484,9 +484,10 @@ python -m eval.sampled_evaluation.run "${COMMON[@]}" --count 50 --proof-completi
   A local **Sketch** profile needs `--sketch-concurrency 1` and uses staged
   scheduling.
 
-The prover starts after a timeout, and also when Isabelle rejects a step of the
-Sketch. The run summary reports the two separately: how many Sketches of each
-kind the prover completed, and what its attempts achieved.
+The prover starts after a timeout, when Isabelle rejects a step of the Sketch, and
+when Sledgehammer breaks off at a gap that nothing else closes. The run summary
+reports the three separately: how many Sketches of each kind the prover
+completed, and what its attempts achieved.
 
 Each timed-out block or rejected step gets a local attempt. A rejection by Isabelle or the
 safety guard allows one Feedback Repair with the rejected code and diagnostic. Checked

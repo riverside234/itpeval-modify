@@ -615,7 +615,7 @@ class SampledEvaluationTests(unittest.TestCase):
         self.assertIn("HTTP 429 (rate limit or quota)", verification)
         self.assertNotIn("Angles.thy", verification)
 
-    def test_reports_keep_rejected_steps_apart_from_timeouts(self):
+    def test_reports_keep_timeouts_breakdowns_and_rejected_steps_apart(self):
         def outcome(name, trigger, *attempts):
             verified = attempts[-1][2] == "verified"
             return {"target": ["hundred-theorems", 1, "topic", name], "verified": verified,
@@ -629,19 +629,24 @@ class SampledEvaluationTests(unittest.TestCase):
                 outcome("b", "hammer_timeout", ("hammer_timeout", "local", "local_closed"),
                         ("rejected_step", "local", "failed")),
                 outcome("c", "rejected_step", ("rejected_step", "local", "local_closed"),
-                        ("target_timeout", "full", "verified"))]
-        summary = {"proof_completion": proof_completion_summary(rows), "verified": 2, "completion_timeout_s": 900,
+                        ("target_timeout", "full", "verified")),
+                outcome("d", "hammer_breakdown", ("hammer_breakdown", "local", "verified"))]
+        summary = {"proof_completion": proof_completion_summary(rows), "verified": 3, "completion_timeout_s": 900,
                    "feedback_repair_enabled": True}
         text = "\n".join([*_completion(summary, rows), *_targets(rows)])
         for line in ("verified **1/2** Sketches that stopped at a timeout", "`hammer_timeout` recovered 1/2",
                      "verified **1/1** Sketches that stopped at a rejected step",
+                     "verified **1/1** Sketches that stopped at a breakdown of Sledgehammer",
+                     "| Breakdown of Sledgehammer | Local | 1 | 0 | 1 | 0 |",
+                     "| `topic/d` | — | Pass (local after a breakdown of Sledgehammer) |",
                      "| Timeout | Local | 2 | 1 | 1 | 0 |", "| Timeout | Full | 1 | 0 | 1 | 0 |",
                      "| Rejected step | Local | 2 | 1 | 0 | 1 |", "| `topic/a` | — | Pass (local) |",
                      "| `topic/c` | — | Pass (full after a rejected step) |"):
             self.assertIn(line, text)
         self.assertNotIn("`rejected_step` recovered", text)
+        self.assertNotIn("`hammer_breakdown` recovered", text)
         path = self.work / "failure" / "causes.md"
-        write_failure_report(path, output=self.work, total=3, outcomes=rows)
+        write_failure_report(path, output=self.work, total=4, outcomes=rows)
         self.assertIn("**Local** at line 7 after `rejected_step` failed", path.read_text(encoding="utf-8"))
 
     def test_failure_report_names_a_breakdown_of_isabelle(self):

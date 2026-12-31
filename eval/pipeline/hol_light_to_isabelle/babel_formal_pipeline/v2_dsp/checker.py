@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..common import RESULTS_DIR, repo_path
 from ..theory_context import validate_context
-from .input_contract import REJECTED_STEP, clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_proof
+from .input_contract import HAMMER_BREAKDOWN, REJECTED_STEP, clean_record, envelope, input_metadata, mode_of, validate_artifacts, normalize_proof
 from .native_search import NativeFailure, NativeSearch
 from .proof_completion import completion_trigger
 from .runtime import DspConfig
@@ -283,7 +283,7 @@ class Checker:
                 if trigger == REJECTED_STEP:
                     # Text that does not even split into commands is rejected before a step runs.
                     obligation.setdefault("error", (search.get("error") or "")[:4000])
-                elif trigger is not None:
+                elif trigger not in {None, HAMMER_BREAKDOWN}:
                     obligation["timeout_kind"] = trigger
                 if proof_completion is None or (trigger is None and completion_started is None):
                     raise failure

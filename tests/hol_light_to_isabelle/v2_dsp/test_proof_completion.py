@@ -326,6 +326,37 @@ class CompletionTests(unittest.TestCase):
         self.assertNotIn("timeout_kind", result["failed_obligation"])
         self.assertEqual(["local", "full"], [a["scope"] for a in result["proof_completion"]["attempts"]])
 
+    def test_a_gap_where_sledgehammer_broke_off_starts_the_prover(self):
+        def broken(result, **changes):
+            steps = [dict(step, error="exception Interrupt_Breakdown raised") if step["mode"] == "hammer" else step
+                     for step in self.initial["step_results"]]
+            return dict(result, failure_category="interrupt_breakdown", step_results=steps, **changes)
+
+        # At the first gap and at a later one. The accepted replacement stays.
+        self.native.request.side_effect = [broken(self.initial), broken(self.later), self.closed]
+        result = self.check()
+        self.assertTrue(result["verified"], result["verify_error"])
+        self.assertEqual([("local", "hammer_breakdown", "local_closed"), ("local", "hammer_breakdown", "verified")],
+                         [(a["scope"], a["trigger"], a["status"]) for a in result["proof_completion"]["attempts"]])
+        self.assertEqual({"hammer_breakdown": {"attempted": 1, "verified": 1}},
+                         proof_completion_summary([result])["by_trigger"])
+        self.assertNotIn("Interrupt_Breakdown", "".join(self.prompts()))
+
+        self.native.request.side_effect = lambda *args, **options: broken(self.initial)
+        self.completion._generate.side_effect = ["by simp"] * 2
+        result = self.check()
+        self.assertEqual("interrupt_breakdown", result["failure_category"])
+        self.assertNotIn("timeout_kind", result["failed_obligation"])
+
+        # The worker gives no gap after too many breakdowns. A command such as apply is not a gap.
+        self.completion._generate.reset_mock()
+        apply = broken(self.initial)
+        apply["step_results"] = [dict(mode="search", source_state="0", success=False, command="apply auto", error="x")]
+        for failure in (broken(self.initial, completion_site=None), apply):
+            self.native.request.side_effect = [failure]
+            self.assertNotIn("proof_completion", self.check())
+        self.completion._generate.assert_not_called()
+
     def test_text_that_isabelle_cannot_split_into_steps_goes_to_a_full_proof(self):
         self.reject(site=False)
         self.initial.update(step_results=[], error="Malformed command syntax")

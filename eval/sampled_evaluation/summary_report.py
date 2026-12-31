@@ -5,11 +5,15 @@ from statistics import median
 
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.common import repo_path
 from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.preflight_storage import write_bytes
-from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import REJECTED_STEP
+from eval.pipeline.hol_light_to_isabelle.babel_formal_pipeline.v2_dsp.input_contract import (
+    HAMMER_BREAKDOWN, REJECTED_STEP)
 
 from .direct_translation import ARM as ITPEVAL_ARM
 from .failure_report import ANSWERS, answer_name, category_of, target_label
 
+# What can stop a Sketch and start the prover. Every other trigger is a timeout.
+TIMEOUT = "timeout"
+CAUSES = {HAMMER_BREAKDOWN: "breakdown of Sledgehammer", REJECTED_STEP: "rejected step"}
 USAGE_HEADER = ["| Stage | Attempts | Input tokens | Input from cache | Output tokens | Usage reported |",
                 "|---|---:|---:|---:|---:|---:|"]
 
@@ -129,16 +133,16 @@ def _completion(summary, outcomes):
              f"- Verified by native search **{summary['verified'] - rescued}/{total}** before completion"]
     if info["attempted"]:
         # A Sketch counts once, by what stopped it first.
-        rejected = info["by_trigger"].get(REJECTED_STEP)
-        timeouts = {trigger: counts for trigger, counts in sorted(info["by_trigger"].items()) if trigger != REJECTED_STEP}
-        if timeouts:
-            verified, attempted = (sum(counts[name] for counts in timeouts.values()) for name in ("verified", "attempted"))
-            lines.append(f"- LLM completion verified **{verified}/{attempted}** Sketches that stopped at a timeout")
-            for trigger, counts in timeouts.items():
-                lines.append(f"  - `{trigger}` recovered {counts['verified']}/{counts['attempted']}")
-        if rejected:
-            lines.append(f"- LLM completion verified **{rejected['verified']}/{rejected['attempted']}** Sketches that "
-                         "stopped at a rejected step")
+        for cause in (TIMEOUT, *CAUSES.values()):
+            triggers = {trigger: counts for trigger, counts in sorted(info["by_trigger"].items())
+                        if CAUSES.get(trigger, TIMEOUT) == cause}
+            if triggers:
+                verified, attempted = (sum(counts[name] for counts in triggers.values())
+                                       for name in ("verified", "attempted"))
+                lines.append(f"- LLM completion verified **{verified}/{attempted}** Sketches that stopped at a {cause}")
+            if cause == TIMEOUT:
+                lines += [f"  - `{trigger}` recovered {counts['verified']}/{counts['attempted']}"
+                          for trigger, counts in triggers.items()]
     else:
         lines.append("- No target required proof completion.")
     repairs = info["feedback_repair"]
@@ -148,13 +152,13 @@ def _completion(summary, outcomes):
     if attempts:
         lines += ["", "| Attempts after | Method | Attempts | Advanced to a later step | Closed theorem | Failed |",
                   "|---|---|---:|---:|---:|---:|"]
-        for cause, rejected in (("Timeout", False), ("Rejected step", True)):
+        for cause in (TIMEOUT, *CAUSES.values()):
             for scope, title in (("local", "Local"), ("feedback_repair", "Feedback Repair"), ("full", "Full")):
                 counts = Counter(a["status"] for a in attempts
-                                 if a["scope"] == scope and (a.get("trigger") == REJECTED_STEP) == rejected)
+                                 if a["scope"] == scope and CAUSES.get(a.get("trigger"), TIMEOUT) == cause)
                 if counts:
-                    lines.append(f"| {cause} | {title} | {sum(counts.values())} | {counts['local_closed']} | "
-                                 f"{counts['verified']} | {counts['failed']} |")
+                    lines.append(f"| {cause[0].upper() + cause[1:]} | {title} | {sum(counts.values())} | "
+                                 f"{counts['local_closed']} | {counts['verified']} | {counts['failed']} |")
     paired = [row for row in outcomes if "baseline_verified" in row]
     if paired:
         n = len(paired)
@@ -198,8 +202,8 @@ def _targets(outcomes):
             completion = row.get("proof_completion", {})
             attempts = completion.get("attempts") or []
             winner = attempts[-1]["scope"].replace("_", " ") if attempts else "native"
-            if completion.get("trigger") == REJECTED_STEP:
-                winner += " after a rejected step"
+            if completion.get("trigger") in CAUSES:
+                winner += " after a " + CAUSES[completion["trigger"]]
             result = f"Pass ({winner})"
         else:
             result = f"Fail (`{category_of(row)}`)"

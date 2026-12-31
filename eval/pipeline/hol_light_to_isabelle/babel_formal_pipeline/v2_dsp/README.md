@@ -82,8 +82,9 @@ problem. Methods that run at the same time count once. Any other command of the 
 that breaks off ends the proof at once. Stops and time limits work as before.
 
 A theorem that fails this way has the failure category `interrupt_breakdown`, also in
-the experiments without search, and the prover does not start for it. `breakdowns` in
-`search_summary` counts the steps that broke off, also for theorems that passed.
+the experiments without search. `breakdowns` in `search_summary` counts the steps that
+broke off, also for theorems that passed. The [prover](#proof-completion-and-time-budgets)
+starts only if Sledgehammer broke off and its gap stayed open.
 
 ### Time limits
 
@@ -238,8 +239,8 @@ Set `--completion-llm-config PATH` to select a different profile, or
 Standalone Prove accepts `--llm-config PATH` as an alias. The
 `--completion-concurrency` option sets a separate request limit.
 
-The prover starts in two cases. Any other failure, such as a Sketch that the
-safety guard refuses or a [breakdown of Isabelle](#when-isabelle-breaks-off), does not start it.
+The prover starts in three cases. Any other failure, such as a Sketch that the
+safety guard refuses, does not start it.
 
 - **Timeout:** a Hammer or reconstruction timeout leaves a gap open, or the
   time for the whole check ends there. The trigger is `hammer_timeout`,
@@ -248,14 +249,19 @@ safety guard refuses or a [breakdown of Isabelle](#when-isabelle-breaks-off), do
   (`sketch_step_failure`), and the search cannot go on without it. The trigger
   is `rejected_step`. A failed `by`, `using` or `unfolding` is not such a step,
   because the search takes over there.
+- **Breakdown of Sledgehammer:** Sledgehammer [breaks off](#when-isabelle-breaks-off)
+  at a gap, and no other method closes the gap. The trigger is `hammer_breakdown`.
+  The third breakdown in a theorem and one in another command, such as `apply`, do
+  not start the prover.
 
 The worker reports the source command, the checked proof before it and the
-rest of the Sketch. It adds the goals with their types, the variables, the facts of the proof so far with their names, and
-about 40 library facts near the goal. These are the rules and equations that
-match the goal and the first facts of Isabelle's own relevance filter. The
-later searches at the same gap do not hide the timeout. The request also
-shows why the step's own method failed and which goals plain `auto` or `simp`
-left open. These often name the missing case or side condition.
+rest of the Sketch. It adds the goals with their types, the variables, the facts
+of the proof so far with their names, and about 40 library facts near the goal.
+These are the rules and equations that match the goal and the first facts of
+Isabelle's own relevance filter. The later searches at the same gap do not hide
+the timeout or the breakdown. The request also shows why the step's own method
+failed and which goals plain `auto` or `simp` left open. These often name the
+missing case or side condition.
 
 The prover's system prompt (`proof_completion.py`) shares the Sketch prompt's
 rules on facts, types, proof states and the steps that search does not find.
@@ -318,7 +324,7 @@ In `proof_completion.attempts` the scopes are `local`, `feedback_repair` and
 `full`. A `local_closed` result means the worker reached another gap or
 rejected step. Each attempt has its own `trigger`. The `trigger` of the whole
 report is what stopped the Sketch first. The run summary counts the Sketches by
-it and keeps rejected steps apart from timeouts.
+it and keeps timeouts, breakdowns and rejected steps apart.
 Only closure of the entire theorem and its scopes earns `verified`.
 The initial failure and last unresolved native obligation are recorded
 separately. A feedback command line is relative to the rejected fragment,
